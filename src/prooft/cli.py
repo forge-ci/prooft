@@ -63,13 +63,13 @@ def _cmd_run(repo: prooft.Repo, args: argparse.Namespace) -> int:
         cmd = cmd[1:]
     if not cmd:
         raise ValueError("run needs a command after --")
-    sha = repo.lane(args.lane).run(cmd)
+    sha = repo.lane(args.lane).run(cmd, scope=args.scope)
     print(f"attested {args.lane} on {sha[:12]}")
     return 0
 
 
 def _cmd_verify(repo: prooft.Repo, args: argparse.Namespace) -> int:
-    verdict = repo.verify(args.rev)
+    verdict = repo.verify(args.rev, scope=args.scope)
     if args.json:
         rows = [{"gate": s.gate, "state": str(s.state), "detail": s.detail} for s in verdict.statuses]
         print(json.dumps(rows, indent=2))
@@ -86,6 +86,14 @@ def _cmd_lanes(repo: prooft.Repo, _: argparse.Namespace) -> int:
     for lane in policy.lanes:
         print(f"{lane}: {', '.join(g.path for g in policy.lane_gates(lane))}")
     return 0
+
+
+def _add_scope(p: argparse.ArgumentParser, help_text: str = "") -> None:
+    p.add_argument(
+        "--scope",
+        default="",
+        help=help_text or "require proofs from this scope (a correctness guard, not a security boundary)",
+    )
 
 
 def _ledger(args: argparse.Namespace) -> Ledger | None:
@@ -112,7 +120,13 @@ def _lane_keys(args: argparse.Namespace) -> dict[str, str]:
 def _cmd_plan(repo: prooft.Repo, args: argparse.Namespace) -> int:
     if args.command == "plan":
         plan = repo.plan(
-            args.base, args.head, title=args.title, fork=args.fork, ledger=_ledger(args), keys=_lane_keys(args)
+            args.base,
+            args.head,
+            title=args.title,
+            fork=args.fork,
+            ledger=_ledger(args),
+            keys=_lane_keys(args),
+            scope=args.scope,
         )
     else:
         plan = repo.queue(
@@ -121,6 +135,7 @@ def _cmd_plan(repo: prooft.Repo, args: argparse.Namespace) -> int:
             base=args.base,
             ledger=_ledger(args),
             keys=_lane_keys(args),
+            scope=args.scope,
         )
     print(_plan_report(plan, args.json))
     if args.github_output:
@@ -206,10 +221,12 @@ def _parser() -> argparse.ArgumentParser:
     p_run = sub.add_parser("run", help="run a lane and stamp HEAD on success")
     p_run.add_argument("lane")
     p_run.add_argument("cmd", nargs=argparse.REMAINDER)
+    _add_scope(p_run, "stamp the attestation with this scope (version 2 record)")
 
     p_verify = sub.add_parser("verify", help="show every gate's state")
     p_verify.add_argument("rev", nargs="?", default="HEAD")
     p_verify.add_argument("--json", action="store_true")
+    _add_scope(p_verify)
 
     for name in ("plan", "queue"):
         p = sub.add_parser(name, help=f"decide which jobs a {name} run may skip")
@@ -222,6 +239,7 @@ def _parser() -> argparse.ArgumentParser:
             help="hosted proofs: a directory, or `github` (artifacts in $GITHUB_REPOSITORY, token $GITHUB_TOKEN)",
         )
         p.add_argument("--ledger-name", default=DEFAULT_NAME, help="entry name format with {lane} and {key}")
+        _add_scope(p)
         p.add_argument(
             "--lane-key",
             action="append",
