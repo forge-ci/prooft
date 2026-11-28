@@ -34,7 +34,7 @@ def test_editing_the_json_breaks_the_stamp() -> None:
 
 
 def test_malformed_trailer_is_reported_not_raised() -> None:
-    parsed = Trailers.parse('Ci-Attestation: {"v":3}\n')
+    parsed = Trailers.parse('Ci-Attestation: {"v":9}\n')
     assert parsed.attestations == ()
     assert "unsupported version" in parsed.malformed[0]
 

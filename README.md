@@ -131,7 +131,7 @@ Exit codes: 0 ok, 1 a lane failed, 2 usage or policy error, 3 refused.
 
 ```text
 prooft run LANE -- CMD...      run CMD on a clean HEAD; on success stamp LANE's gates
-prooft verify [REV]            every gate's state on REV  (--scope NAME)
+prooft verify [REV]            every gate's state on REV  (--scope NAME, --require-signed)
 prooft plan --base REV         which jobs a PR run may skip  (--github-output, --json)
 prooft queue --base REV --pr-head REV [--queue-head REV]
 prooft lanes                   lanes and the gates each proves
@@ -220,8 +220,46 @@ prooft plan --base B --scope ci-linux --ledger .prooft/ledger
 **This is a correctness guard, not a security boundary.** The stamp is not a
 signature: whoever writes the trailer or the ledger entry writes the scope.
 It stops an honest mix-up (a proof from one cache or runner pool reused in
-another), not a forger. A scope claim becomes trustworthy only with signing,
-tracked in [forge-ci/soldr#4278](https://github.com/forge-ci/soldr/issues/4278).
+another), not a forger. A scope claim becomes trustworthy only with signing
+(below).
+
+### Signed scoped attestations (record v3)
+
+`pip install prooft[sign]` adds Sigstore keyless signing. In a GitHub
+Actions job with `permissions: id-token: write`:
+
+```console
+prooft run lint --scope acme --sign --ledger .prooft/ledger -- ./ci.py lint
+prooft verify --scope acme --require-signed --scope-policy owners.json --ledger .prooft/ledger
+```
+
+`--sign` signs the lane pass once with a short-lived Fulcio certificate minted
+from the job's OIDC token: a DSSE envelope over an in-toto Statement v1 whose
+subject is the git tree (`git-tree:<tree>`, plus `git-parent:<sha>`) and whose
+predicate (`https://forge-ci.com/prooft/attestation/v3`) is the scope, lane,
+input key and gates. The bundle goes in the ledger as
+`prooft-v3-{sig}.sigstore.json`; each trailer becomes `v:3` with
+`"sig":"<sha256 of the bundle>"`.
+
+`--require-signed` trusts the bundle, not the trailer. Each gate is
+`unsigned` (no `sig`, or no bundle), `bad-signature` (wrong hash, wrong CA,
+or a signature that does not cover the payload), `scope-not-owned` (the
+certificate's `repository_owner_id` / `repository_id` / `job_workflow_ref` do
+not own the signed scope in the scope-owner policy), `subject-mismatch`
+(another tree, lane or gate), `scope-mismatch` (signed for another scope than
+the required one) or `stale` (the certificate, not the record's `at`, is older
+than the lane's `max-age-hours`). The scope-owner policy uses numeric ids:
+
+```json
+{"version": 1, "scopes": {"acme": {"repository_owner_id": "100", "repository_ids": ["200"],
+  "job_workflow_refs": ["acme/app/.github/workflows/ci.yml@refs/heads/main"]}}}
+```
+
+`--trust-root` is `sigstore` (the public-good Fulcio + Rekor, the default) or
+a CA certificate PEM (a private Fulcio; the tests use a self-signed one).
+**Only a signed v3 record checked under `--require-signed` is a security
+boundary.** Unsigned v1/v2 local passes are unchanged and still verify
+without the flag.
 
 ### Ledgers: hosted proofs by input key
 

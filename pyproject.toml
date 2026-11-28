@@ -17,11 +17,15 @@ classifiers = [
 Homepage = "https://github.com/forge-ci/prooft"
 Issues = "https://github.com/forge-ci/prooft/issues"
 
+[project.optional-dependencies]
+# Signed scoped attestations (record v3): Sigstore keyless signing + verification.
+sign = ["sigstore>=4.0"]
+
 [project.scripts]
 prooft = "prooft.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.14", "basedpyright>=1.31"]
+dev = ["pytest>=8", "ruff>=0.14", "basedpyright>=1.31", "sigstore>=4.0"]
 
 [build-system]
 requires = ["uv_build>=0.8,<0.12"]

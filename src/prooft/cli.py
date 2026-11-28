@@ -4,7 +4,9 @@
                                      the runner: lint (assumed), then tests, then push and PR
     prooft check-build               exit 0 only when lint passed on the working tree, else 3
     prooft run LANE -- CMD...        run CMD; on success stamp HEAD for LANE's gates
+           [--scope S --sign --ledger DIR]  sign the pass (Sigstore + GitHub OIDC, record v3)
     prooft verify [REV]              show every gate's state on REV (default HEAD)
+           [--scope S --require-signed --scope-policy FILE --ledger DIR [--trust-root sigstore|CA.pem]]
     prooft plan --base REV [--head REV] [--title T] [--fork] [--github-output]
     prooft queue --pr-head REV --queue-head REV --base REV [--ledger DIR|github]
     prooft lanes                     list lanes and the gates each proves
@@ -31,6 +33,7 @@ import prooft
 from prooft import hook, runner
 from prooft.ledger import DEFAULT_NAME, DirLedger, GitHubArtifacts, Ledger
 from prooft.policy import PolicyError
+from prooft.signing import ScopeOwners, SignedCheck, SigstoreSigner, trust_root
 from prooft.verify import Plan
 
 
@@ -63,13 +66,24 @@ def _cmd_run(repo: prooft.Repo, args: argparse.Namespace) -> int:
         cmd = cmd[1:]
     if not cmd:
         raise ValueError("run needs a command after --")
-    sha = repo.lane(args.lane).run(cmd, scope=args.scope)
+    if args.sign and (not args.scope or not args.ledger):
+        raise ValueError("--sign needs --scope and --ledger DIR (where the bundle is stored)")
+    bundles = DirLedger(Path(args.ledger)) if args.sign else None
+    signer = SigstoreSigner() if args.sign else None
+    sha = repo.lane(args.lane).run(cmd, scope=args.scope, signer=signer, bundles=bundles)
     print(f"attested {args.lane} on {sha[:12]}")
     return 0
 
 
 def _cmd_verify(repo: prooft.Repo, args: argparse.Namespace) -> int:
-    verdict = repo.verify(args.rev, scope=args.scope)
+    signed: SignedCheck | None = None
+    if args.require_signed:
+        if not args.scope or not args.scope_policy or not args.ledger:
+            raise ValueError("--require-signed needs --scope, --scope-policy FILE and --ledger DIR")
+        signed = SignedCheck(
+            trust_root(args.trust_root), ScopeOwners.load(args.scope_policy), DirLedger(Path(args.ledger))
+        )
+    verdict = repo.verify(args.rev, scope=args.scope, signed=signed)
     if args.json:
         rows = [{"gate": s.gate, "state": str(s.state), "detail": s.detail} for s in verdict.statuses]
         print(json.dumps(rows, indent=2))
@@ -222,11 +236,19 @@ def _parser() -> argparse.ArgumentParser:
     p_run.add_argument("lane")
     p_run.add_argument("cmd", nargs=argparse.REMAINDER)
     _add_scope(p_run, "stamp the attestation with this scope (version 2 record)")
+    p_run.add_argument(
+        "--sign", action="store_true", help="sign with Sigstore + the job's OIDC identity (v3; prooft[sign])"
+    )
+    p_run.add_argument("--ledger", default="", help="directory that stores the signed bundle (with --sign)")
 
     p_verify = sub.add_parser("verify", help="show every gate's state")
     p_verify.add_argument("rev", nargs="?", default="HEAD")
     p_verify.add_argument("--json", action="store_true")
     _add_scope(p_verify)
+    p_verify.add_argument("--require-signed", action="store_true", help="accept only verified signed v3 proofs")
+    p_verify.add_argument("--scope-policy", default="", help="scope-owner policy JSON (with --require-signed)")
+    p_verify.add_argument("--ledger", default="", help="directory holding the Sigstore bundles")
+    p_verify.add_argument("--trust-root", default="sigstore", help="`sigstore` (public good) or a CA certificate PEM")
 
     for name in ("plan", "queue"):
         p = sub.add_parser(name, help=f"decide which jobs a {name} run may skip")
