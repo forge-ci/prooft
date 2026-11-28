@@ -16,6 +16,20 @@ When the caller requires a ``scope``, two more states apply after rule 3:
 (proved in another scope). Scope is a correctness guard, not a security
 boundary: without a signature the scope is whatever the trailer's writer said.
 
+With ``signed=SignedCheck(...)`` (``prooft verify --require-signed``) a scope
+is required and, after rule 3, the trailer is only a pointer to its Sigstore
+bundle; every other rule reads the *signed* statement instead:
+
+``unsigned``        no ``sig`` (a v1/v2 local pass), or the bundle is not in the ledger.
+``bad-signature``   the bundle does not hash to ``sig``, does not chain to the
+                    trust root, or its signature does not cover its payload.
+``scope-not-owned`` the signer's identity does not own the signed scope.
+``subject-mismatch`` the signed tree, lane or gates are not this commit's.
+``scope-mismatch``  the signed scope is not the required (leased) scope.
+``stale``           the certificate is older than the lane's ``max-age-hours``.
+
+Only this mode is a security boundary.
+
 A declared gate with no trailer is ``missing``: omission means "not run", and
 CI runs it. A job skips only when the head is trusted and every gate it lists
 is ``valid``.
@@ -32,6 +46,7 @@ import time
 from prooft.attestation import Attestation, Trailers
 from prooft.git import Commit
 from prooft.policy import Gate, Policy
+from prooft.signing import BadSignature, SignedCheck, bundle_digest
 
 CLOCK_SKEW_SECONDS = 60.0
 
@@ -48,6 +63,10 @@ class State(str, Enum):
     STALE = "stale"
     UNSCOPED = "unscoped"
     SCOPE_MISMATCH = "scope-mismatch"
+    UNSIGNED = "unsigned"
+    BAD_SIGNATURE = "bad-signature"
+    SCOPE_NOT_OWNED = "scope-not-owned"
+    SUBJECT_MISMATCH = "subject-mismatch"
 
     def __str__(self) -> str:
         return self.value
@@ -106,10 +125,13 @@ def _judge(
     now: float | None,
     keys: Mapping[str, str],
     scope: str = "",
+    signed: SignedCheck | None = None,
 ) -> GateStatus:
     """Rules 3-8 for one declared, first-seen attestation (``now=None`` skips the age check)."""
     if not att.intact:
         return GateStatus(att.gate, State.BAD_STAMP, "stamp does not match the record")
+    if signed is not None:
+        return _judge_signed(att, declared, commit, policy, now=now, scope=scope, signed=signed)
     if scope and not att.scope:
         return GateStatus(att.gate, State.UNSCOPED, f"version 1 record has no scope, policy requires {scope!r}")
     if scope and att.scope != scope:
@@ -127,6 +149,50 @@ def _judge(
     return GateStatus(att.gate, State.VALID, f"{att.via} by lane {att.lane} on {att.host or 'unknown host'} ({how})")
 
 
+def _judge_signed(
+    att: Attestation,
+    declared: Gate,
+    commit: Commit,
+    policy: Policy,
+    *,
+    now: float | None,
+    scope: str,
+    signed: SignedCheck,
+) -> GateStatus:
+    """The ``--require-signed`` rules: trust the bundle, not the trailer."""
+    if not att.sig:
+        return GateStatus(att.gate, State.UNSIGNED, f"version {att.version} record carries no signature")
+    bundle = signed.bundles.bundle(att.sig)
+    if bundle is None:
+        return GateStatus(att.gate, State.UNSIGNED, f"bundle {att.sig[:12]} is not in the ledger")
+    if bundle_digest(bundle) != att.sig:
+        return GateStatus(att.gate, State.BAD_SIGNATURE, "ledger bundle does not hash to the record's sig")
+    try:
+        proof = signed.trust.open(bundle)
+    except BadSignature as exc:
+        return GateStatus(att.gate, State.BAD_SIGNATURE, str(exc))
+    claim = proof.claim
+    refusal = signed.owners.refusal(proof.identity, claim.scope)
+    if refusal:
+        return GateStatus(att.gate, State.SCOPE_NOT_OWNED, refusal)
+    if claim.tree != commit.tree:
+        return GateStatus(
+            att.gate, State.SUBJECT_MISMATCH, f"signed tree {claim.tree[:12]}, commit has {commit.tree[:12]}"
+        )
+    if claim.lane != declared.lane or att.gate not in claim.gates:
+        return GateStatus(att.gate, State.SUBJECT_MISMATCH, f"signed for lane {claim.lane!r} gates {list(claim.gates)}")
+    if claim.scope != scope:
+        return GateStatus(att.gate, State.SCOPE_MISMATCH, f"signed in scope {claim.scope!r}, required {scope!r}")
+    if now is not None and not fresh(proof.signed_at, now, policy.max_age_seconds(declared.lane)):
+        return GateStatus(
+            att.gate, State.STALE, "signing certificate expired the lane's max age, or is from the future"
+        )
+    who = proof.identity
+    return GateStatus(
+        att.gate, State.VALID, f"signed by owner {who.repository_owner_id} via {who.job_workflow_ref} in {scope!r}"
+    )
+
+
 def verify(
     commit: Commit,
     policy: Policy,
@@ -135,10 +201,14 @@ def verify(
     check_age: bool = True,
     keys: Mapping[str, str] | None = None,
     scope: str = "",
+    signed: SignedCheck | None = None,
 ) -> Verdict:
     """Judge ``commit``'s trailers. ``scope`` (when set) is the scope every proof must carry.
+    ``signed`` requires every proof to be a verified signed v3 record for ``scope``.
     ``keys`` maps lane -> input key *computed at this commit*;
     an attestation whose key matches is valid even on another tree (rule 4/5 relaxation)."""
+    if signed is not None and not scope:
+        raise ValueError("signed verification needs a scope")
     current = (time.time() if now is None else now) if check_age else None
     lane_keys: Mapping[str, str] = keys or {}
     trailers = Trailers.parse(commit.message)
@@ -152,7 +222,9 @@ def verify(
             statuses.append(GateStatus(att.gate, State.DUPLICATE, "attested more than once"))
         else:
             seen.add(att.gate)
-            statuses.append(_judge(att, declared, commit, policy, now=current, keys=lane_keys, scope=scope))
+            statuses.append(
+                _judge(att, declared, commit, policy, now=current, keys=lane_keys, scope=scope, signed=signed)
+            )
     statuses.extend(GateStatus(g, State.MISSING, "not attested: CI runs it") for g in policy.gates if g not in seen)
     return Verdict(commit.sha, tuple(statuses), trailers.malformed)
 

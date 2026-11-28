@@ -9,6 +9,7 @@ Actions job with ``id-token: write``).
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,7 +23,7 @@ from prooft.attestation import Attestation, Trailers, append
 from prooft.cli import main
 from prooft.ledger import DirLedger
 from prooft.repo import Repo
-from prooft.signing import ScopeOwners, SignedCheck, bundle_digest
+from prooft.signing import ScopeOwners, SignedCheck, SigstorePublic, SigstoreSigner, bundle_digest
 from prooft.sim.fulcio import FakeFulcio, fake_token
 from prooft.verify import State
 from tests.conftest import commit
@@ -89,7 +90,11 @@ def test_signed_pass_is_v3_and_verifies(dev: Repo, fulcio: FakeFulcio, tmp_path:
     assert '"v":3' in att.to_json() and att.sig and att.intact
     assert bundle_digest(bundle_of(dev, ledger)) == att.sig
     statement = json.loads(base64.b64decode(json.loads(bundle_of(dev, ledger))["dsseEnvelope"]["payload"]))
-    assert statement["subject"][0] == {"name": "git-tree", "digest": {"gitTree": dev.commit().tree}}
+    tree = dev.commit().tree
+    assert statement["subject"][0] == {
+        "name": f"git-tree:{tree}",
+        "digest": {"sha256": hashlib.sha256(tree.encode()).hexdigest()},
+    }
     assert statement["predicateType"] == "https://forge-ci.com/prooft/attestation/v3"
     assert state(dev, fulcio, ledger) is State.VALID
 
@@ -102,7 +107,9 @@ def test_forged_v3_record_without_a_bundle_is_unsigned(dev: Repo, fulcio: FakeFu
     assert state(dev, fulcio, DirLedger(tmp_path)) is State.UNSIGNED
 
 
-def test_bundle_whose_signature_does_not_cover_the_payload_is_bad(dev: Repo, fulcio: FakeFulcio, tmp_path: Path) -> None:
+def test_bundle_whose_signature_does_not_cover_the_payload_is_bad(
+    dev: Repo, fulcio: FakeFulcio, tmp_path: Path
+) -> None:
     ledger = DirLedger(tmp_path)
     signed_pass(dev, fulcio, ledger, scope="acme")
     bundle = json.loads(bundle_of(dev, ledger))
@@ -184,7 +191,9 @@ def test_bundle_replayed_onto_another_gate_is_a_subject_mismatch(dev: Repo, fulc
         "python/linux-x64/test", tree=head.tree, parents=head.parents, lane="tests", scope="acme", sig=att.sig
     )
     dev.git.amend_message(append(head.message, [other]))
-    assert dev.verify(scope="acme", signed=check(fulcio, ledger)).state("python/linux-x64/test") is State.SUBJECT_MISMATCH
+    assert (
+        dev.verify(scope="acme", signed=check(fulcio, ledger)).state("python/linux-x64/test") is State.SUBJECT_MISMATCH
+    )
 
 
 def test_bundle_replayed_under_another_lease_scope_is_a_scope_mismatch(
@@ -214,12 +223,16 @@ def test_old_signature_is_stale_even_if_the_record_claims_now(dev: Repo, tmp_pat
 
 def test_scope_owner_policy_rejects_names_instead_of_ids() -> None:
     with pytest.raises(ValueError, match="repository_owner_id"):
-        ScopeOwners.from_mapping({"version": 1, "scopes": {"a": {"repository_owner_id": "acme", "job_workflow_refs": ["x"]}}})
+        ScopeOwners.from_mapping(
+            {"version": 1, "scopes": {"a": {"repository_owner_id": "acme", "job_workflow_refs": ["x"]}}}
+        )
     with pytest.raises(ValueError, match="job_workflow_refs"):
         ScopeOwners.from_mapping({"version": 1, "scopes": {"a": {"repository_owner_id": "1", "job_workflow_refs": []}}})
 
 
-def test_cli_verify_require_signed(dev: Repo, fulcio: FakeFulcio, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_cli_verify_require_signed(
+    dev: Repo, fulcio: FakeFulcio, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     ledger = DirLedger(tmp_path / "ledger")
     policy = tmp_path / "owners.json"
     policy.write_text(json.dumps(OWNERS))
@@ -237,8 +250,6 @@ def test_cli_verify_require_signed(dev: Repo, fulcio: FakeFulcio, tmp_path: Path
 
 @pytest.mark.skipif(os.environ.get("PROOFT_LIVE_SIGSTORE") != "1", reason="opt-in: real Sigstore + GitHub OIDC")
 def test_live_sigstore_roundtrip(dev: Repo, tmp_path: Path) -> None:  # pragma: no cover - network
-    from prooft.signing import SigstorePublic, SigstoreSigner
-
     ledger = DirLedger(tmp_path)
     dev.lane("lint").record(scope="live", signer=SigstoreSigner(), bundles=ledger)
     signed = SigstorePublic().open(bundle_of(dev, ledger))
@@ -253,4 +264,4 @@ def test_live_sigstore_roundtrip(dev: Repo, tmp_path: Path) -> None:  # pragma: 
             },
         }
     )
-    assert dev.verify( scope="live", signed=SignedCheck(SigstorePublic(), owners, ledger)).state(GATE) is State.VALID
+    assert dev.verify(scope="live", signed=SignedCheck(SigstorePublic(), owners, ledger)).state(GATE) is State.VALID

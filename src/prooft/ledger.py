@@ -17,6 +17,12 @@ A ledger may be asked for a ``scope``. A scoped entry lives under a scoped name
 lookup, and an unscoped entry never satisfies a scoped lookup. Like the
 attestation scope this is a correctness guard, not a security boundary:
 without signing, whoever can write an entry can write any scope.
+
+A ``DirLedger`` also holds the Sigstore bundles of signed (version 3) records,
+content-addressed as ``prooft-v3-{sig}.sigstore.json``: a v3 trailer names its
+bundle by sha256, so a newer pass of the same lane never overwrites the bundle
+an older commit points at. Bundles are verified by ``prooft.signing``, never
+trusted for being in the ledger.
 """
 
 from __future__ import annotations
@@ -24,6 +30,7 @@ from __future__ import annotations
 import calendar
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -32,12 +39,13 @@ from typing import Protocol, cast
 import urllib.parse
 import urllib.request
 
-from prooft.attestation import check_scope
+from prooft.attestation import check_scope, check_sig
 from prooft.policy import Policy
 from prooft.verify import GateStatus, State, Verdict, fresh
 
 DEFAULT_NAME = "prooft-v1-{lane}-{key}"
 """Ledger entry name; obs-studio's hosted proofs use ``lane-proof-v1-{lane}-{key}``."""
+BUNDLE_NAME = "prooft-v3-{sig}.sigstore.json"
 SCOPED_NAME = "prooft-v2-{scope}-{lane}-{key}"
 """What ``DEFAULT_NAME`` becomes for a scoped lookup (obs-studio: ``lane-proof-v2-{scope}-{lane}-{key}``)."""
 
@@ -89,6 +97,23 @@ class DirLedger:
             body["scope"] = scope
         path.write_text(json.dumps(body) + "\n")
         return proof
+
+    def bundle_path(self, sig: str) -> Path:
+        return Path(self.root) / BUNDLE_NAME.format(sig=check_sig(sig))
+
+    def record_bundle(self, bundle: bytes) -> str:
+        """Store a Sigstore bundle; return its ``sig`` (sha256 of the bytes)."""
+        sig = hashlib.sha256(bundle).hexdigest()
+        path = self.bundle_path(sig)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bundle)
+        return sig
+
+    def bundle(self, sig: str) -> bytes | None:
+        try:
+            return self.bundle_path(sig).read_bytes()
+        except (OSError, ValueError):
+            return None
 
     def lookup(self, lane: str, key: str, scope: str = "") -> Proof | None:
         try:

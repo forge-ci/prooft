@@ -21,12 +21,13 @@ import sys
 import time
 
 from prooft.adapters import soldr as soldr_adapter
-from prooft.attestation import Attestation, Trailers, Via, append
+from prooft.attestation import Attestation, JsonValue, Trailers, Via, append
 from prooft.git import Commit, Git
 from prooft.keys import lane_key
 from prooft.ledger import Ledger, credit
-from prooft.platforms import host_triple
+from prooft.platforms import host_label, host_triple
 from prooft.policy import POLICY_FILE, Policy, PolicyError
+from prooft.signing import BundleSink, SignedCheck, Signer, statement
 from prooft.verify import Plan, State, Verdict, decide, verify
 
 #: Paths whose change makes a head untrusted: a PR must not be able to edit
@@ -72,10 +73,17 @@ class Repo:
         return {lane: lane_key(self.git, rev, lane, globs) for lane, globs in policy.inputs.items()}
 
     def verify(
-        self, rev: str = "HEAD", *, policy: Policy | None = None, now: float | None = None, scope: str = ""
+        self,
+        rev: str = "HEAD",
+        *,
+        policy: Policy | None = None,
+        now: float | None = None,
+        scope: str = "",
+        signed: SignedCheck | None = None,
     ) -> Verdict:
+        """``signed`` requires signed v3 proofs for ``scope`` (``prooft verify --require-signed``)."""
         policy = policy or self.policy()
-        return verify(self.commit(rev), policy, now=now, keys=self.keys(policy, rev), scope=scope)
+        return verify(self.commit(rev), policy, now=now, keys=self.keys(policy, rev), scope=scope, signed=signed)
 
     # ── writing ──────────────────────────────────────────────────────────
 
@@ -92,29 +100,61 @@ class Repo:
         via: Via = "run",
         at: int | None = None,
         scope: str = "",
+        signer: Signer | None = None,
+        bundles: BundleSink | None = None,
     ) -> str:
-        """Stamp HEAD for exactly ``gates``, each with its policy lane and input key. Returns the new HEAD."""
+        """Stamp HEAD for exactly ``gates``, each with its policy lane and input key. Returns the new HEAD.
+
+        With ``signer`` (needs ``scope`` and ``bundles``) each lane's pass is
+        signed once, the bundle is stored in ``bundles`` and every record of
+        that lane becomes version 3, naming the bundle by its sha256.
+        """
+        if signer is not None and (not scope or bundles is None):
+            raise ValueError("signing needs a scope and a ledger for the bundle")
         policy = policy or self.policy()
         head = self.commit()
-        stamps: list[Attestation] = []
+        when = int(time.time()) if at is None else at
+        host = host_label()
+        lanes: dict[str, tuple[str, list[str]]] = {}
         for path in dict.fromkeys(gates):
             gate = policy.gates.get(path)
             if gate is None:
                 raise ValueError(f"{path} is not a gate in {policy.source}")
             globs = policy.inputs.get(gate.lane)
             lane_k = key or (lane_key(self.git, head.sha, gate.lane, globs) if globs else "")
-            stamps.append(
+            lanes.setdefault(gate.lane, (lane_k, []))[1].append(path)
+        stamps: list[Attestation] = []
+        for lane, (lane_k, paths) in lanes.items():
+            sig = ""
+            if signer is not None and bundles is not None:
+                predicate: dict[str, JsonValue] = {
+                    "scope": scope,
+                    "lane": lane,
+                    "key": lane_k,
+                    "gates": list(paths),
+                    "via": via,
+                    "secs": secs,
+                    "host": host,
+                    "at": when,
+                }
+                sig = bundles.record_bundle(
+                    signer.sign(statement(tree=head.tree, parents=head.parents, predicate=predicate))
+                )
+            stamps.extend(
                 Attestation.new(
                     path,
                     tree=head.tree,
                     parents=head.parents,
-                    lane=gate.lane,
+                    lane=lane,
                     key=lane_k,
                     via=via,
                     secs=secs,
-                    at=at,
+                    at=when,
+                    host=host,
                     scope=scope,
+                    sig=sig,
                 )
+                for path in paths
             )
         if not stamps:
             return head.sha
@@ -312,7 +352,15 @@ class LaneRun:
     def gates(self) -> tuple[str, ...]:
         return tuple(g.path for g in self.policy.lane_gates(self.name))
 
-    def run(self, command: Sequence[str], *, key: str = "", scope: str = "") -> str:
+    def run(
+        self,
+        command: Sequence[str],
+        *,
+        key: str = "",
+        scope: str = "",
+        signer: Signer | None = None,
+        bundles: BundleSink | None = None,
+    ) -> str:
         """Run ``command`` on a clean HEAD; on success stamp every gate of this lane.
 
         Refuses a dirty tree, and refuses if the command changed tracked files
@@ -332,13 +380,31 @@ class LaneRun:
         after = self.repo.commit()
         if not same_content(before, after) or not self.repo.git.is_clean():
             raise RuntimeError(f"lane {self.name!r} changed HEAD or tracked files; nothing was attested")
-        return self.record(secs=secs, key=key, scope=scope)
+        return self.record(secs=secs, key=key, scope=scope, signer=signer, bundles=bundles)
 
     def record(
-        self, *, secs: int | None = None, key: str = "", via: Via = "run", at: int | None = None, scope: str = ""
+        self,
+        *,
+        secs: int | None = None,
+        key: str = "",
+        via: Via = "run",
+        at: int | None = None,
+        scope: str = "",
+        signer: Signer | None = None,
+        bundles: BundleSink | None = None,
     ) -> str:
         """Stamp HEAD for every gate of this lane without running anything (the caller ran it)."""
-        return self.repo.stamp(self.gates, policy=self.policy, secs=secs, key=key, via=via, at=at, scope=scope)
+        return self.repo.stamp(
+            self.gates,
+            policy=self.policy,
+            secs=secs,
+            key=key,
+            via=via,
+            at=at,
+            scope=scope,
+            signer=signer,
+            bundles=bundles,
+        )
 
 
 def same_content(before: Commit, after: Commit) -> bool:
