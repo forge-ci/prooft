@@ -11,6 +11,11 @@ The rules, in order (the first that fails names the state):
 7. ``stale``        older than the lane's ``max-age-hours``, or from the future.
 8. ``valid``        otherwise.
 
+When the caller requires a ``scope``, two more states apply after rule 3:
+``unscoped`` (a version 1 record carries no scope) and ``scope-mismatch``
+(proved in another scope). Scope is a correctness guard, not a security
+boundary: without a signature the scope is whatever the trailer's writer said.
+
 A declared gate with no trailer is ``missing``: omission means "not run", and
 CI runs it. A job skips only when the head is trusted and every gate it lists
 is ``valid``.
@@ -41,6 +46,8 @@ class State(str, Enum):
     WRONG_PARENTS = "wrong-parents"
     LANE_MISMATCH = "lane-mismatch"
     STALE = "stale"
+    UNSCOPED = "unscoped"
+    SCOPE_MISMATCH = "scope-mismatch"
 
     def __str__(self) -> str:
         return self.value
@@ -91,11 +98,22 @@ def fresh(at: float, now: float, max_age: float, skew: float = CLOCK_SKEW_SECOND
 
 
 def _judge(
-    att: Attestation, declared: Gate, commit: Commit, policy: Policy, *, now: float | None, keys: Mapping[str, str]
+    att: Attestation,
+    declared: Gate,
+    commit: Commit,
+    policy: Policy,
+    *,
+    now: float | None,
+    keys: Mapping[str, str],
+    scope: str = "",
 ) -> GateStatus:
     """Rules 3-8 for one declared, first-seen attestation (``now=None`` skips the age check)."""
     if not att.intact:
         return GateStatus(att.gate, State.BAD_STAMP, "stamp does not match the record")
+    if scope and not att.scope:
+        return GateStatus(att.gate, State.UNSCOPED, f"version 1 record has no scope, policy requires {scope!r}")
+    if scope and att.scope != scope:
+        return GateStatus(att.gate, State.SCOPE_MISMATCH, f"proved in scope {att.scope!r}, policy requires {scope!r}")
     if att.lane != declared.lane:
         return GateStatus(att.gate, State.LANE_MISMATCH, f"proved by lane {att.lane!r}, policy says {declared.lane!r}")
     same_inputs = bool(att.key) and keys.get(att.lane) == att.key
@@ -116,8 +134,10 @@ def verify(
     now: float | None = None,
     check_age: bool = True,
     keys: Mapping[str, str] | None = None,
+    scope: str = "",
 ) -> Verdict:
-    """Judge ``commit``'s trailers. ``keys`` maps lane -> input key *computed at this commit*;
+    """Judge ``commit``'s trailers. ``scope`` (when set) is the scope every proof must carry.
+    ``keys`` maps lane -> input key *computed at this commit*;
     an attestation whose key matches is valid even on another tree (rule 4/5 relaxation)."""
     current = (time.time() if now is None else now) if check_age else None
     lane_keys: Mapping[str, str] = keys or {}
@@ -132,7 +152,7 @@ def verify(
             statuses.append(GateStatus(att.gate, State.DUPLICATE, "attested more than once"))
         else:
             seen.add(att.gate)
-            statuses.append(_judge(att, declared, commit, policy, now=current, keys=lane_keys))
+            statuses.append(_judge(att, declared, commit, policy, now=current, keys=lane_keys, scope=scope))
     statuses.extend(GateStatus(g, State.MISSING, "not attested: CI runs it") for g in policy.gates if g not in seen)
     return Verdict(commit.sha, tuple(statuses), trailers.malformed)
 

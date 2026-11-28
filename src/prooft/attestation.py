@@ -8,6 +8,15 @@ The stamp is ``sha256(tree \\n parents \\n canonical-json-without-stamp)``
 truncated to 32 hex digits. It is byte-compatible with ``ci_lint.attestations``
 (zackees/ci.yml GATE-010), so a trailer written by either tool verifies in the
 other. The stamp is tamper-evident, not a signature.
+
+**Scope.** A record may carry an optional ``scope``: the cache/trust domain that
+produced the proof. A scoped record is version 2 and the scope is part of the
+stamped body. An unscoped record is still written as version 1, byte-for-byte
+as before, so ci.yml GATE-010 keeps reading it; version 2 is read alongside
+version 1. The scope is a *correctness guard* (a proof made in one domain is
+not silently reused in another), **not a security boundary**: without a
+signature, whoever writes the trailer writes the scope. Signing is tracked in
+forge-ci/soldr#4278.
 """
 
 from __future__ import annotations
@@ -22,8 +31,20 @@ from typing import Literal, TypeAlias
 from prooft.platforms import host_label
 
 TRAILER_KEY = "Ci-Attestation"
-VERSION = 1
+VERSION = 2
+"""Newest record version. Records without a scope are written as ``LEGACY_VERSION``."""
+LEGACY_VERSION = 1
 STAMP_HEX = 32
+
+_SCOPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+
+
+def check_scope(scope: str) -> str:
+    """``scope`` unchanged, or ValueError: it names ledger entries, so it must be filename-safe."""
+    if not _SCOPE.fullmatch(scope):
+        raise ValueError(f"invalid scope {scope!r}: use 1-64 of A-Z a-z 0-9 . _ - (not starting with a symbol)")
+    return scope
+
 
 Via = Literal["run", "reused"]
 
@@ -47,6 +68,7 @@ class Attestation:
     host: str = ""
     at: int = 0
     stamp: str = ""
+    scope: str = ""
 
     @classmethod
     def new(
@@ -61,6 +83,7 @@ class Attestation:
         secs: int | None = None,
         at: int | None = None,
         host: str | None = None,
+        scope: str = "",
     ) -> Attestation:
         """Build and stamp a new attestation."""
         return cls(
@@ -73,11 +96,12 @@ class Attestation:
             secs=secs,
             host=host_label() if host is None else host,
             at=int(time.time()) if at is None else at,
+            scope=check_scope(scope) if scope else "",
         ).sealed()
 
     def body(self) -> dict[str, JsonValue]:
-        return {
-            "v": VERSION,
+        body: dict[str, JsonValue] = {
+            "v": VERSION if self.scope else LEGACY_VERSION,
             "gate": self.gate,
             "tree": self.tree,
             "parents": list(self.parents),
@@ -88,6 +112,9 @@ class Attestation:
             "host": self.host,
             "at": self.at,
         }
+        if self.scope:
+            body["scope"] = self.scope
+        return body
 
     def compute_stamp(self) -> str:
         canonical = json.dumps(self.body(), sort_keys=True, separators=(",", ":"))
@@ -121,8 +148,14 @@ class Attestation:
     @classmethod
     def _from_raw(cls, raw: dict[str, object]) -> Attestation:
         strings = ("gate", "tree", "lane", "key", "via", "host", "stamp")
-        if raw.get("v") != VERSION or type(raw.get("v")) is not int:
-            raise ValueError(f"unsupported version {raw.get('v')!r}")
+        version = raw.get("v")
+        if type(version) is not int or version not in (LEGACY_VERSION, VERSION):
+            raise ValueError(f"unsupported version {version!r}")
+        scope = raw.get("scope", "")
+        if not isinstance(scope, str) or bool(scope) != (version == VERSION):
+            raise ValueError("field 'scope' must be a non-empty string in version 2 and absent in version 1")
+        if scope:
+            check_scope(scope)
         values: dict[str, str] = {}
         for name in strings:
             value = raw.get(name)
@@ -149,6 +182,7 @@ class Attestation:
             host=values["host"],
             at=at,
             stamp=values["stamp"],
+            scope=scope,
         )
 
 

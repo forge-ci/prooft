@@ -131,7 +131,7 @@ Exit codes: 0 ok, 1 a lane failed, 2 usage or policy error, 3 refused.
 
 ```text
 prooft run LANE -- CMD...      run CMD on a clean HEAD; on success stamp LANE's gates
-prooft verify [REV]            every gate's state on REV
+prooft verify [REV]            every gate's state on REV  (--scope NAME)
 prooft plan --base REV         which jobs a PR run may skip  (--github-output, --json)
 prooft queue --base REV --pr-head REV [--queue-head REV]
 prooft lanes                   lanes and the gates each proves
@@ -196,6 +196,32 @@ you$  prooft apply proof.json            # stamps only entries valid for YOUR HE
 
 `apply` judges the bundle exactly as if its trailers were already on HEAD:
 same tree and parents, or (for a lane with `inputs`) unchanged inputs.
+
+### Scopes: which cache domain produced the proof
+
+A proof made in one place is otherwise accepted anywhere the lane and key
+match. Pass `--scope NAME` to `prooft run` to stamp a record with a scope
+(record `v:2`, scope inside the stamped body), and `--scope NAME` to
+`verify`, `plan` or `queue` to require it:
+
+```console
+prooft run lint --scope ci-linux -- ./ci.py lint
+prooft plan --base B --scope ci-linux --ledger .prooft/ledger
+```
+
+- a record from another scope is `scope-mismatch`;
+- a version 1 (unscoped) record, under a required scope, is `unscoped`;
+- with no `--scope` nothing changes: unscoped records are still written as
+  version 1, byte-compatible with ci.yml GATE-010, and scoped ones verify too;
+- ledger entries are named per scope (`prooft-v2-{scope}-{lane}-{key}`; a
+  custom `--ledger-name` must contain `{scope}`), so one scope can never
+  satisfy another's lookup.
+
+**This is a correctness guard, not a security boundary.** The stamp is not a
+signature: whoever writes the trailer or the ledger entry writes the scope.
+It stops an honest mix-up (a proof from one cache or runner pool reused in
+another), not a forger. A scope claim becomes trustworthy only with signing,
+tracked in [forge-ci/soldr#4278](https://github.com/forge-ci/soldr/issues/4278).
 
 ### Ledgers: hosted proofs by input key
 

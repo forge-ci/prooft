@@ -11,6 +11,12 @@ rebased head, a PR whose author never ran the lane. Both answer one question,
 
 Only lanes that declare ``inputs`` have a key, so only they can use a ledger.
 A ledger entry counts only within the lane's ``max-age-hours``.
+
+A ledger may be asked for a ``scope``. A scoped entry lives under a scoped name
+(``prooft-v2-{scope}-{lane}-{key}``), so one scope never satisfies another's
+lookup, and an unscoped entry never satisfies a scoped lookup. Like the
+attestation scope this is a correctness guard, not a security boundary:
+without signing, whoever can write an entry can write any scope.
 """
 
 from __future__ import annotations
@@ -26,11 +32,24 @@ from typing import Protocol, cast
 import urllib.parse
 import urllib.request
 
+from prooft.attestation import check_scope
 from prooft.policy import Policy
 from prooft.verify import GateStatus, State, Verdict, fresh
 
 DEFAULT_NAME = "prooft-v1-{lane}-{key}"
 """Ledger entry name; obs-studio's hosted proofs use ``lane-proof-v1-{lane}-{key}``."""
+SCOPED_NAME = "prooft-v2-{scope}-{lane}-{key}"
+"""What ``DEFAULT_NAME`` becomes for a scoped lookup (obs-studio: ``lane-proof-v2-{scope}-{lane}-{key}``)."""
+
+
+def entry_name(name: str, lane: str, key: str, scope: str = "") -> str | None:
+    """The entry name for ``(lane, key, scope)``; None if ``name`` cannot express a scope."""
+    if not scope:
+        return name.format(lane=lane, key=key, scope="")
+    check_scope(scope)
+    if name == DEFAULT_NAME:
+        name = SCOPED_NAME
+    return name.format(lane=lane, key=key, scope=scope) if "{scope}" in name else None
 
 
 @dataclass(frozen=True)
@@ -39,11 +58,12 @@ class Proof:
     key: str
     at: float
     source: str
+    scope: str = ""
 
 
 class Ledger(Protocol):
-    def lookup(self, lane: str, key: str) -> Proof | None:
-        """The newest trusted proof for ``(lane, key)``, or None."""
+    def lookup(self, lane: str, key: str, scope: str = "") -> Proof | None:
+        """The newest trusted proof for ``(lane, key)`` in ``scope`` ("" = unscoped), or None."""
         ...
 
 
@@ -54,25 +74,34 @@ class DirLedger:
     root: Path
     name: str = DEFAULT_NAME
 
-    def _path(self, lane: str, key: str) -> Path:
-        return Path(self.root) / (self.name.format(lane=lane, key=key) + ".json")
+    def _path(self, lane: str, key: str, scope: str) -> Path | None:
+        name = entry_name(self.name, lane, key, scope)
+        return None if name is None else Path(self.root) / (name + ".json")
 
-    def record(self, lane: str, key: str, *, source: str, at: float | None = None) -> Proof:
-        proof = Proof(lane, key, time.time() if at is None else at, source)
-        path = self._path(lane, key)
+    def record(self, lane: str, key: str, *, source: str, at: float | None = None, scope: str = "") -> Proof:
+        proof = Proof(lane, key, time.time() if at is None else at, source, scope)
+        path = self._path(lane, key, scope)
+        if path is None:
+            raise ValueError(f"ledger name {self.name!r} has no {{scope}}: it cannot hold scope {scope!r}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"lane": lane, "key": key, "at": proof.at, "source": source}) + "\n")
+        body: dict[str, object] = {"lane": lane, "key": key, "at": proof.at, "source": source}
+        if scope:
+            body["scope"] = scope
+        path.write_text(json.dumps(body) + "\n")
         return proof
 
-    def lookup(self, lane: str, key: str) -> Proof | None:
+    def lookup(self, lane: str, key: str, scope: str = "") -> Proof | None:
         try:
-            raw = _obj(json.loads(self._path(lane, key).read_text()))
+            path = self._path(lane, key, scope)
+            raw = _obj(json.loads(path.read_text())) if path else {}
         except (OSError, ValueError):
             return None
         at = raw.get("at")
         if raw.get("lane") != lane or raw.get("key") != key or not isinstance(at, (int, float)):
             return None
-        return Proof(lane, key, float(at), str(raw.get("source", "")))
+        if raw.get("scope", "") != scope:
+            return None
+        return Proof(lane, key, float(at), str(raw.get("source", "")), scope)
 
 
 def _obj(value: object) -> dict[str, object]:
@@ -125,10 +154,12 @@ class GitHubArtifacts:
     events: tuple[str, ...] = ("pull_request", "merge_group")
     fetch: Fetch | None = None
 
-    def lookup(self, lane: str, key: str) -> Proof | None:
+    def lookup(self, lane: str, key: str, scope: str = "") -> Proof | None:
         fetch = self.fetch or _github_fetch(self.token)
         api = f"https://api.github.com/repos/{self.repository}/actions"
-        name = self.name.format(lane=lane, key=key)
+        name = entry_name(self.name, lane, key, scope)
+        if name is None:
+            return None
         query = urllib.parse.urlencode({"name": name, "per_page": 20})
         best: Proof | None = None
         try:
@@ -141,7 +172,7 @@ class GitHubArtifacts:
                     continue
                 run = _obj(fetch(f"{api}/runs/{run_id}"))
                 if self.trusted(run):
-                    best = Proof(lane, key, at, f"run {run_id} ({run.get('event')}, {run.get('head_branch')})")
+                    best = Proof(lane, key, at, f"run {run_id} ({run.get('event')}, {run.get('head_branch')})", scope)
         except (OSError, ValueError):
             return None
         return best
@@ -155,7 +186,13 @@ class GitHubArtifacts:
 
 
 def credit(
-    verdict: Verdict, policy: Policy, keys: Mapping[str, str], ledger: Ledger, *, now: float | None = None
+    verdict: Verdict,
+    policy: Policy,
+    keys: Mapping[str, str],
+    ledger: Ledger,
+    *,
+    now: float | None = None,
+    scope: str = "",
 ) -> Verdict:
     """Mark gates VALID when the ledger proves their lane's current input key.
 
@@ -164,7 +201,14 @@ def credit(
     point at tampering, not at a missing proof.
     """
     current = time.time() if now is None else now
-    replaceable = {State.MISSING, State.WRONG_TREE, State.WRONG_PARENTS, State.STALE}
+    replaceable = {
+        State.MISSING,
+        State.WRONG_TREE,
+        State.WRONG_PARENTS,
+        State.STALE,
+        State.UNSCOPED,
+        State.SCOPE_MISMATCH,
+    }
     hits: dict[str, Proof | None] = {}
     statuses: list[GateStatus] = []
     for status in verdict.statuses:
@@ -174,7 +218,7 @@ def credit(
             statuses.append(status)
             continue
         if gate.lane not in hits:
-            hits[gate.lane] = ledger.lookup(gate.lane, key)
+            hits[gate.lane] = ledger.lookup(gate.lane, key, scope) if scope else ledger.lookup(gate.lane, key)
         proof = hits[gate.lane]
         if proof is None or not fresh(proof.at, current, policy.max_age_seconds(gate.lane)):
             statuses.append(status)

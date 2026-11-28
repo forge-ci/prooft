@@ -71,9 +71,11 @@ class Repo:
         """Input key per lane that declares inputs, computed from ``rev``'s files."""
         return {lane: lane_key(self.git, rev, lane, globs) for lane, globs in policy.inputs.items()}
 
-    def verify(self, rev: str = "HEAD", *, policy: Policy | None = None, now: float | None = None) -> Verdict:
+    def verify(
+        self, rev: str = "HEAD", *, policy: Policy | None = None, now: float | None = None, scope: str = ""
+    ) -> Verdict:
         policy = policy or self.policy()
-        return verify(self.commit(rev), policy, now=now, keys=self.keys(policy, rev))
+        return verify(self.commit(rev), policy, now=now, keys=self.keys(policy, rev), scope=scope)
 
     # ── writing ──────────────────────────────────────────────────────────
 
@@ -89,6 +91,7 @@ class Repo:
         key: str = "",
         via: Via = "run",
         at: int | None = None,
+        scope: str = "",
     ) -> str:
         """Stamp HEAD for exactly ``gates``, each with its policy lane and input key. Returns the new HEAD."""
         policy = policy or self.policy()
@@ -102,7 +105,15 @@ class Repo:
             lane_k = key or (lane_key(self.git, head.sha, gate.lane, globs) if globs else "")
             stamps.append(
                 Attestation.new(
-                    path, tree=head.tree, parents=head.parents, lane=gate.lane, key=lane_k, via=via, secs=secs, at=at
+                    path,
+                    tree=head.tree,
+                    parents=head.parents,
+                    lane=gate.lane,
+                    key=lane_k,
+                    via=via,
+                    secs=secs,
+                    at=at,
+                    scope=scope,
                 )
             )
         if not stamps:
@@ -198,23 +209,32 @@ class Repo:
         now: float | None = None,
         ledger: Ledger | None = None,
         keys: Mapping[str, str] | None = None,
+        scope: str = "",
     ) -> Plan:
         """Which jobs a ``pull_request`` run on ``head`` may skip. Policy comes from ``base``.
 
         ``keys`` overrides the input key of named lanes (a repository that
         keys its lanes its own way, e.g. obs-studio's ``lane_proof.py key``).
+        ``scope`` requires every proof, trailer or ledger, to come from that scope.
         """
         policy = self.policy(base)
         trusted, why = self.trust(base, head, title=title, fork=fork)
         keys = {**self.keys(policy, head), **(keys or {})}
-        verdict = self._credit(verify(self.commit(head), policy, now=now, keys=keys), policy, keys, ledger, now)
+        verdict = verify(self.commit(head), policy, now=now, keys=keys, scope=scope)
+        verdict = self._credit(verdict, policy, keys, ledger, now, scope=scope)
         return decide(policy, verdict, trusted=trusted, untrusted_reason=why)
 
     @staticmethod
     def _credit(
-        verdict: Verdict, policy: Policy, keys: Mapping[str, str], ledger: Ledger | None, now: float | None
+        verdict: Verdict,
+        policy: Policy,
+        keys: Mapping[str, str],
+        ledger: Ledger | None,
+        now: float | None,
+        *,
+        scope: str = "",
     ) -> Verdict:
-        return verdict if ledger is None else credit(verdict, policy, keys, ledger, now=now)
+        return verdict if ledger is None else credit(verdict, policy, keys, ledger, now=now, scope=scope)
 
     def queue(
         self,
@@ -225,6 +245,7 @@ class Repo:
         now: float | None = None,
         ledger: Ledger | None = None,
         keys: Mapping[str, str] | None = None,
+        scope: str = "",
     ) -> Plan:
         """Merge-queue credit for one entry of a merge group.
 
@@ -246,7 +267,7 @@ class Repo:
         base_sha = self.commit(base).sha
         depth = self._queue_depth(q, base_sha)
         if depth is None:
-            verdict = verify(pr, policy, now=now)
+            verdict = verify(pr, policy, now=now, scope=scope)
             reason = "queue head is not a linear stack of group entries on the base"
             return decide(policy, verdict, trusted=False, untrusted_reason=reason)
         trusted, why = self.trust(base_sha, pr.sha)
@@ -256,11 +277,11 @@ class Repo:
                 trusted, why = False, f"an earlier group entry: {why_below}"
         keys = {**self.keys(policy, q.sha), **(keys or {})}
         if depth == 1 and q.tree == pr.tree:
-            verdict = verify(pr, policy, now=now, keys=keys)
+            verdict = verify(pr, policy, now=now, keys=keys, scope=scope)
         else:
             as_queued = Commit(q.sha, q.tree, q.parents, pr.message)
-            verdict = verify(as_queued, policy, now=now, keys=keys)
-        verdict = self._credit(verdict, policy, keys, ledger, now)
+            verdict = verify(as_queued, policy, now=now, keys=keys, scope=scope)
+        verdict = self._credit(verdict, policy, keys, ledger, now, scope=scope)
         return decide(policy, verdict, trusted=trusted, untrusted_reason=why)
 
     def _queue_depth(self, q: Commit, base_sha: str, limit: int = 32) -> int | None:
@@ -291,7 +312,7 @@ class LaneRun:
     def gates(self) -> tuple[str, ...]:
         return tuple(g.path for g in self.policy.lane_gates(self.name))
 
-    def run(self, command: Sequence[str], *, key: str = "") -> str:
+    def run(self, command: Sequence[str], *, key: str = "", scope: str = "") -> str:
         """Run ``command`` on a clean HEAD; on success stamp every gate of this lane.
 
         Refuses a dirty tree, and refuses if the command changed tracked files
@@ -311,11 +332,13 @@ class LaneRun:
         after = self.repo.commit()
         if not same_content(before, after) or not self.repo.git.is_clean():
             raise RuntimeError(f"lane {self.name!r} changed HEAD or tracked files; nothing was attested")
-        return self.record(secs=secs, key=key)
+        return self.record(secs=secs, key=key, scope=scope)
 
-    def record(self, *, secs: int | None = None, key: str = "", via: Via = "run", at: int | None = None) -> str:
+    def record(
+        self, *, secs: int | None = None, key: str = "", via: Via = "run", at: int | None = None, scope: str = ""
+    ) -> str:
         """Stamp HEAD for every gate of this lane without running anything (the caller ran it)."""
-        return self.repo.stamp(self.gates, policy=self.policy, secs=secs, key=key, via=via, at=at)
+        return self.repo.stamp(self.gates, policy=self.policy, secs=secs, key=key, via=via, at=at, scope=scope)
 
 
 def same_content(before: Commit, after: Commit) -> bool:
