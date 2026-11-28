@@ -137,3 +137,53 @@ def test_external_lane_key_drives_the_ledger(keyed: Repo, tmp_path: Path) -> Non
     assert main([*args, "--lane-key", "lint=obs-key"]) == 0
     with pytest.raises(SystemExit, match="LANE=KEY"):
         main([*args, "--lane-key", "nokey"])
+
+
+def test_scoped_ledger_entry_cannot_satisfy_another_scope(tmp_path: Path) -> None:
+    ledger = DirLedger(tmp_path)
+    ledger.record("lint", "k", source="run 1", scope="A")
+    assert ledger.lookup("lint", "k", scope="A") is not None
+    assert ledger.lookup("lint", "k", scope="B") is None
+    assert ledger.lookup("lint", "k") is None
+    assert [p.name for p in tmp_path.iterdir()] == ["prooft-v2-A-lint-k.json"]
+
+
+def test_unscoped_ledger_entry_does_not_satisfy_a_scope(tmp_path: Path) -> None:
+    ledger = DirLedger(tmp_path)
+    ledger.record("lint", "k", source="run 1")
+    assert ledger.lookup("lint", "k", scope="A") is None
+    assert ledger.lookup("lint", "k") is not None
+
+
+def test_scope_cannot_escape_the_ledger_directory(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="scope"):
+        DirLedger(tmp_path).record("lint", "k", source="x", scope="../evil")
+
+
+def test_plan_in_scope_b_ignores_a_scope_a_ledger_proof(keyed: Repo, tmp_path: Path) -> None:  # noqa: F811
+    base = keyed.commit().sha
+    commit(keyed, "src/a.py", "x = 1\n", "add a")
+    ledger = DirLedger(tmp_path)
+    ledger.record("lint", lint_key(keyed), source="scope A run", scope="A")
+    assert keyed.plan(base, ledger=ledger, scope="A").skipped == (LINT,)
+    assert keyed.plan(base, ledger=ledger, scope="B").skipped == ()
+
+
+def test_github_artifacts_name_includes_the_scope() -> None:
+    name = "lane-proof-v2-A-lint-k"
+    arts = [{"name": name, "expired": False, "created_at": now(), "workflow_run": {"id": 1}}]
+
+    def fetch(url: str) -> object:
+        return {"artifacts": arts} if "/artifacts?" in url else run()
+
+    gh = GitHubArtifacts("o/r", name="lane-proof-v2-{scope}-{lane}-{key}", fetch=fetch)
+    assert gh.lookup("lint", "k", scope="A") is not None
+    assert gh.lookup("lint", "k", scope="B") is None
+
+
+def test_cli_plan_takes_a_scope(keyed: Repo, tmp_path: Path) -> None:  # noqa: F811
+    base = keyed.commit().sha
+    commit(keyed, "src/a.py", "x = 1\n", "add a")
+    DirLedger(tmp_path).record("lint", lint_key(keyed), source="main", scope="A")
+    args = ["-C", str(keyed.root), "plan", "--base", base, "--ledger", str(tmp_path), "--scope", "A"]
+    assert main(args) == 0

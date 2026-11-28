@@ -7,6 +7,9 @@ import sys
 import pytest
 
 from prooft.attestation import Attestation, Trailers, append, strip
+from prooft.git import Commit
+from prooft.policy import Policy
+from prooft.verify import State, verify
 
 TREE = "a" * 40
 PARENTS = ("b" * 40,)
@@ -31,7 +34,7 @@ def test_editing_the_json_breaks_the_stamp() -> None:
 
 
 def test_malformed_trailer_is_reported_not_raised() -> None:
-    parsed = Trailers.parse('Ci-Attestation: {"v":2}\n')
+    parsed = Trailers.parse('Ci-Attestation: {"v":3}\n')
     assert parsed.attestations == ()
     assert "unsupported version" in parsed.malformed[0]
 
@@ -64,3 +67,51 @@ def test_stamp_is_byte_compatible_with_ci_lint() -> None:
     ).stamped()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
     ours = make(secs=3, key="k")
     assert ours.to_trailer() == theirs.trailer()  # pyright: ignore[reportUnknownMemberType]
+
+
+POLICY = Policy.parse("version: 1\nlanes:\n  rust: {max-age-hours: 24}\ngates:\n  rust/all/fmt: {lane: rust}\n")
+NOW = 1_790_917_100
+
+# A trailer exactly as a version-1 writer (prooft 0.3 / ci_lint, GATE-010) emitted it.
+V1_FIXTURE = (
+    'Ci-Attestation: {"at":1790917000,"gate":"rust/all/fmt","host":"linux-x86_64","key":"","lane":"rust",'
+    '"parents":["' + "b" * 40 + '"],"secs":null,"tree":"' + "a" * 40 + '","v":1,"via":"run","stamp":"%s"}'
+)
+
+
+def on_commit(a: Attestation) -> Commit:
+    return Commit("c" * 40, TREE, PARENTS, "subject\n\n" + a.to_trailer() + "\n")
+
+
+def test_unscoped_record_stays_version_1_without_a_scope_field() -> None:
+    a = make()
+    assert '"v":1' in a.to_json() and "scope" not in a.to_json()
+    stamp = a.stamp
+    (parsed,) = Trailers.parse(V1_FIXTURE % stamp).attestations
+    assert parsed == a and parsed.intact
+
+
+def test_scoped_record_is_version_2_and_roundtrips() -> None:
+    a = make(scope="A")
+    assert '"v":2' in a.to_json() and '"scope":"A"' in a.to_json()
+    (parsed,) = Trailers.parse(a.to_trailer()).attestations
+    assert parsed == a and parsed.scope == "A" and parsed.intact
+    assert a.stamp != make().stamp
+
+
+def test_editing_the_scope_breaks_the_stamp() -> None:
+    (b,) = Trailers.parse(make(scope="A").to_trailer().replace('"scope":"A"', '"scope":"B"')).attestations
+    assert not b.intact
+
+
+def test_scope_a_attestation_fails_in_scope_b() -> None:
+    commit = on_commit(make(scope="A"))
+    assert verify(commit, POLICY, now=NOW, scope="A").state("rust/all/fmt") is State.VALID
+    assert verify(commit, POLICY, now=NOW, scope="B").state("rust/all/fmt") is State.SCOPE_MISMATCH
+    assert verify(commit, POLICY, now=NOW).state("rust/all/fmt") is State.VALID  # no scope required
+
+
+def test_version_1_record_is_unscoped_when_a_scope_is_required() -> None:
+    commit = on_commit(make())
+    assert verify(commit, POLICY, now=NOW, scope="A").state("rust/all/fmt") is State.UNSCOPED
+    assert verify(commit, POLICY, now=NOW).state("rust/all/fmt") is State.VALID
