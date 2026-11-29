@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import os
 from pathlib import Path
 import sys
 
@@ -147,6 +148,33 @@ def test_an_attested_lane_is_not_rerun(repo: Repo) -> None:
     go(repo)
     go(repo)
     assert order(repo) == ["lint"]
+
+
+@pytest.mark.parametrize("exit_code", [0, 17])
+def test_soldr_aggregate_gate_uses_the_lane_exit_code(
+    repo: Repo, monkeypatch: pytest.MonkeyPatch, exit_code: int
+) -> None:
+    commit(
+        repo,
+        "ci-attestations.yml",
+        "version: 1\nlanes:\n  lint:\n    run: [soldr, lint, --check]\ngates:\n  rust/all/lint: {lane: lint}\n",
+        "soldr lint lane",
+    )
+    # The host binary need not support porcelain to attest its complete exit result.
+    bin_dir = repo.root / ".git"
+    soldr = bin_dir / "soldr"
+    soldr.write_text(f"#!{sys.executable}\nimport sys\nsys.exit({exit_code})\n", encoding="utf-8")
+    soldr.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    before = repo.commit().sha
+    if exit_code:
+        with pytest.raises(LaneFailed) as failure:
+            go(repo)
+        assert failure.value.code == exit_code
+        assert repo.commit().sha == before
+    else:
+        assert go(repo) == 0
+        assert repo.verify().ok("rust/all/lint")
 
 
 def test_a_dirty_tree_is_linted_but_not_attested_and_edits_revoke_the_build(repo: Repo) -> None:

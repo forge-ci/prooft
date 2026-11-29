@@ -172,7 +172,10 @@ def _run_lane(repo: Repo, policy: Policy, step: Step) -> str:
         return f"{step.stage} {step.lane}: passed on the working tree (dirty: commit to attest)"
     if _attested(repo, policy, step.lane):
         return f"{step.stage} {step.lane}: already attested on HEAD"
-    if _is_soldr_lint(step.argv):
+    # An aggregate lint gate proves the outcome of the whole command.
+    # The adapter instead stamps individual steps from Soldr's report.
+    gates = tuple(g.path for g in policy.lane_gates(step.lane))
+    if _is_soldr_lint(step.argv) and gates != ("rust/all/lint",):
         result = repo.soldr(step.argv)
         if not result.ok:
             raise LaneFailed(step.lane, result.exit_code)
