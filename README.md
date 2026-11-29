@@ -154,6 +154,11 @@ so a branch cannot flip itself back to `shadow` to escape.
 
 ## Rust: soldr
 
+A runner lane whose only gate is `rust/all/lint` stamps that gate after its
+entire `soldr lint` command exits successfully. Configure explicit arguments
+with `run: [soldr, lint, --check]`. To stamp per-target gates, declare the
+individual fmt, Clippy, and Dylint gates instead.
+
 ```console
 $ prooft soldr                          # SOLDR_PORCELAIN=1 soldr lint rust --check
 attested rust/all/fmt
