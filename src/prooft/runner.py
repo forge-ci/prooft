@@ -34,6 +34,7 @@ import sys
 import time
 from typing import TextIO
 
+from prooft.attestation import TRAILER_KEY, Trailers, strip
 from prooft.git import GitError
 from prooft.policy import Policy, PolicyError
 from prooft.repo import LaneFailed, Repo
@@ -138,7 +139,7 @@ def plan(policy: Policy, opts: Options, *, branch: str | None, base: str) -> lis
         ref = f"HEAD:refs/heads/{branch}"
         steps.append(Step("push", "", ("git", "push", "--force-with-lease", "-u", opts.remote, ref)))
         if opts.pr:
-            steps.append(Step("pr", "", ("gh", "pr", "create", "--fill", "--base", base, "--head", branch)))
+            steps.append(Step("pr", "", ("gh", "pr", "create", "--base", base, "--head", branch)))
     return steps
 
 
@@ -217,6 +218,78 @@ def _remote_repo(repo: Repo, remote: str) -> list[str]:
     return ["--repo", found] if found else []
 
 
+def pr_create_argv(base: str, head: str, title: str, body: str) -> list[str]:
+    """``gh pr create`` with an explicit title and body (never ``--fill``)."""
+    return ["gh", "pr", "create", "--base", base, "--head", head, "--title", title, "--body", body]
+
+
+def _subject_and_body(message: str) -> tuple[str, str]:
+    text = strip(message).strip("\n")
+    subject, _, rest = text.partition("\n")
+    return subject.strip(), rest.strip("\n")
+
+
+def _result(gate: str, via: str) -> str:
+    if gate.endswith("/unchanged"):
+        return "unchanged, skipped"
+    return "passed" if via in ("", "run") else f"passed ({via})"
+
+
+def pr_text(messages: Sequence[str]) -> tuple[str, str]:
+    """``(title, body)`` for a PR from its commit messages, oldest first.
+
+    The body is the human description (every commit's body, trailers removed),
+    then a readable table of the newest commit's ``Ci-Attestation`` trailers,
+    with the raw trailers folded away for tooling.
+    """
+    parts = [_subject_and_body(m) for m in messages] or [("", "")]
+    title = parts[-1][0] or "Untitled change"
+    if len(parts) == 1:
+        described = parts[0][1]
+    else:
+        listing = "\n".join(f"- {subject}" for subject, _ in parts)
+        bodies = "\n\n".join(f"### {subject}\n\n{body}" for subject, body in parts if body)
+        described = f"Commits:\n\n{listing}" + (f"\n\n{bodies}" if bodies else "")
+    if not described:
+        described = "_No description: the commit message has only a subject. Add a body to explain the change._"
+    newest = messages[-1] if messages else ""
+    found = Trailers.parse(newest).attestations
+    lines = [described.rstrip("\n"), "", "## Attestation", ""]
+    if not found:
+        lines.append(f"No `{TRAILER_KEY}` trailers on the head commit: CI runs every gate.")
+        return title, "\n".join(lines) + "\n"
+    trees = sorted({a.tree for a in found})
+    lines.append(f"prooft attested tree {', '.join(f'`{t}`' for t in trees)} before pushing:")
+    lines += ["", "| Gate | Lane | Result | Time |", "|---|---|---|---|"]
+    for a in found:
+        secs = f"{a.secs} s" if a.secs is not None else "-"
+        lines.append(f"| `{a.gate}` | `{a.lane}` | {_result(a.gate, a.via)} | {secs} |")
+    raw = "\n".join(line for line in newest.splitlines() if line.startswith(f"{TRAILER_KEY}:"))
+    lines += [
+        "",
+        "<details>",
+        f"<summary>Raw {TRAILER_KEY} trailers</summary>",
+        "",
+        "```",
+        raw,
+        "```",
+        "",
+        "</details>",
+    ]
+    return title, "\n".join(lines) + "\n"
+
+
+def _branch_messages(repo: Repo, remote: str, step: Step) -> list[str]:
+    """Messages of the commits this PR adds, oldest first (HEAD alone if the base is unknown)."""
+    base = step.argv[step.argv.index("--base") + 1] if "--base" in step.argv else ""
+    try:
+        out = repo.git.run("log", "--reverse", "--format=%B%x00", f"{remote}/{base}..HEAD")
+    except GitError:
+        return [repo.commit().message]
+    messages = [m.strip("\n") + "\n" for m in out.split("\x00") if m.strip()]
+    return messages or [repo.commit().message]
+
+
 def _pr(repo: Repo, step: Step, branch: str, remote: str) -> str:
     """Reuse or open the PR in the repository the branch was pushed to, not ``GH_REPO``'s."""
     where = _remote_repo(repo, remote)
@@ -229,7 +302,9 @@ def _pr(repo: Repo, step: Step, branch: str, remote: str) -> str:
     )
     if found.returncode == 0 and found.stdout.strip():
         return f"pr: {found.stdout.strip()} (existing)"
-    code = subprocess.run([*step.argv, *where], cwd=repo.root, check=False).returncode
+    title, body = pr_text(_branch_messages(repo, remote, step))
+    argv = [*step.argv, "--title", title, "--body", body]
+    code = subprocess.run([*argv, *where], cwd=repo.root, check=False).returncode
     if code != 0:
         raise LaneFailed("pr", code)
     return "pr: opened"
