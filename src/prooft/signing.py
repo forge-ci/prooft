@@ -422,7 +422,8 @@ class SigstoreSigner:
         if not token:
             raise RuntimeError("no ambient OIDC credential: run in GitHub Actions with `permissions: id-token: write`")
         context = SigningContext.from_trust_config(ClientTrustConfig.production())
-        with context.signer(IdentityToken(token), cache=False) as signer:
+        # Sigstore must use the same ephemeral key for the CSR and DSSE signature.
+        with context.signer(IdentityToken(token)) as signer:
             return signer.sign_dsse(Statement(statement)).to_json().encode()
 
 
