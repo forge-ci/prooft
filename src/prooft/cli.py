@@ -28,12 +28,14 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 
 import prooft
 from prooft import hook, runner
+from prooft.attestation import JsonValue, check_scope
 from prooft.ledger import DEFAULT_NAME, DirLedger, GitHubArtifacts, Ledger
 from prooft.policy import PolicyError
-from prooft.signing import ScopeOwners, SignedCheck, SigstoreSigner, trust_root
+from prooft.signing import BadSignature, ScopeOwners, SignedCheck, SigstoreSigner, statement, trust_root, verify_ci
 from prooft.verify import Plan
 
 
@@ -93,6 +95,56 @@ def _cmd_verify(repo: prooft.Repo, args: argparse.Namespace) -> int:
         for problem in verdict.malformed:
             print(f"malformed     {problem}")
     return 1 if verdict.errors or verdict.malformed else 0
+
+
+def _cmd_sign_ci(repo: prooft.Repo, args: argparse.Namespace) -> int:
+    head = repo.commit()
+    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_SHA") != head.sha:
+        raise ValueError("sign-ci requires GitHub Actions with the exact GITHUB_SHA checked out")
+    scope = check_scope(os.environ.get("GITHUB_REPOSITORY_ID", ""))
+    if not scope.isascii() or not scope.isdecimal():
+        raise ValueError("sign-ci requires GITHUB_REPOSITORY_ID")
+    lane = repo.lane(args.lane, policy=repo.policy(head.sha))
+    if not lane.gates:
+        raise ValueError(f"lane {lane.name!r} proves no checks")
+    gates: list[JsonValue] = [*sorted(lane.gates)]
+    payload = statement(
+        tree=head.tree,
+        parents=head.parents,
+        predicate={
+            "scope": scope,
+            "head": head.sha,
+            "lane": lane.name,
+            "gates": gates,
+            "key": repo.keys(lane.policy, head.sha).get(lane.name, ""),
+            "at": int(time.time()),
+        },
+    )
+    bundle = SigstoreSigner().sign(payload)
+    output = Path(args.output)
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "attestation.json").write_bytes(payload)
+    (output / "attestation.sigstore.json").write_bytes(bundle)
+    return 0
+
+
+def _cmd_verify_signed(_repo: prooft.Repo, args: argparse.Namespace) -> int:
+    try:
+        proof = trust_root(args.trust_root).open(Path(args.bundle).read_bytes())
+        verify_ci(
+            proof,
+            Path(args.payload).read_bytes(),
+            repository=args.repository,
+            workflow=args.workflow,
+            ref=args.ref,
+            head=args.head,
+            checks=args.check,
+        )
+    except BadSignature as exc:
+        print(f"prooft: {exc}", file=sys.stderr)
+        return 1
+    print(f"verified signed checks on {args.head}")
+    return 0
 
 
 def _cmd_lanes(repo: prooft.Repo, _: argparse.Namespace) -> int:
@@ -215,6 +267,8 @@ COMMANDS = {
     "check-build": _cmd_check_build,
     "run": _cmd_run,
     "verify": _cmd_verify,
+    "sign-ci": _cmd_sign_ci,
+    "verify-signed": _cmd_verify_signed,
     "lanes": _cmd_lanes,
     "plan": _cmd_plan,
     "queue": _cmd_plan,
@@ -249,6 +303,20 @@ def _parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--scope-policy", default="", help="scope-owner policy JSON (with --require-signed)")
     p_verify.add_argument("--ledger", default="", help="directory holding the Sigstore bundles")
     p_verify.add_argument("--trust-root", default="sigstore", help="`sigstore` (public good) or a CA certificate PEM")
+
+    p_sign_ci = sub.add_parser("sign-ci", help="sign an already passed CI lane using public Sigstore")
+    p_sign_ci.add_argument("lane")
+    p_sign_ci.add_argument("output", help="directory for the attestation and its Sigstore bundle")
+
+    p_signed = sub.add_parser("verify-signed", help="verify a detached CI attestation")
+    p_signed.add_argument("payload")
+    p_signed.add_argument("bundle")
+    p_signed.add_argument("--repository", required=True, help="expected owner/repo")
+    p_signed.add_argument("--workflow", required=True, help="expected owner/repo/.github/workflows/file.yml@ref")
+    p_signed.add_argument("--ref", required=True, help="expected source ref")
+    p_signed.add_argument("--head", required=True, help="expected full commit SHA")
+    p_signed.add_argument("--check", required=True, action="append", help="expected check (repeatable)")
+    p_signed.add_argument("--trust-root", default="sigstore", help="sigstore (public good) or a test CA PEM")
 
     for name in ("plan", "queue"):
         p = sub.add_parser(name, help=f"decide which jobs a {name} run may skip")

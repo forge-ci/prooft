@@ -112,12 +112,51 @@ jobs:
           CI_OK_NEEDS_JSON: ${{ toJSON(needs) }}
         run: python3 ci/ci_ok.py
 
+  signed-attestations:
+    name: signed-attestations
+    needs: [ci-ok, fast, test-linux-x64]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      needs.ci-ok.result == 'success' && needs.fast.result == 'success' && needs.test-linux-x64.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout the tested commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
+        with:
+          save-cache: false
+
+      - name: Export locked signing dependencies
+        run: uv export --frozen --extra sign --no-dev --no-emit-project --output-file "$RUNNER_TEMP/prooft-sign.txt"
+
+      - name: Sign and verify the passing lanes
+        env:
+          PYTHONPATH: src
+        run: uv run --no-project --with-requirements "$RUNNER_TEMP/prooft-sign.txt" python ci/sign_attestations.py
+
+      - name: Upload the signed attestations
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: prooft-signed-${{ github.sha }}
+          path: ${{ runner.temp }}/prooft-attestations/
+          if-no-files-found: error
+
   # GEN-022: the final job of every run, so a merge-queue run sweeps
   # superseded cache entries before GitHub's own eviction picks for us.
   cache-janitor:
     name: cache-janitor
     if: ${{ always() }}
-    needs: [precheck, verify, fast, test-linux-x64, ci-ok]
+    needs: [precheck, verify, fast, test-linux-x64, ci-ok, signed-attestations]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:

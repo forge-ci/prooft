@@ -37,10 +37,10 @@ cache  = "none"
 
 [allow]
 workflows     = { "ci.yml" = ["pull_request", "merge_group", "push:main", "workflow_dispatch"], "ci-pre.yml" = ["workflow_call"] }
-actions       = ["actions/checkout", "astral-sh/setup-uv"]
+actions       = ["actions/checkout", "astral-sh/setup-uv", "actions/upload-artifact"]
 setup-uv      = { require = { save-cache = "false" } }
 tools         = ["uv", "python3", "git"]
-permissions   = { "actions: write" = ["cache-janitor"], "pull-requests: read" = ["verify"] }
+permissions   = { "actions: write" = ["cache-janitor"], "pull-requests: read" = ["verify"], "id-token: write" = ["signed-attestations"] }
 secrets       = []
 platform-code = ["src/prooft/platforms/**"]
 platform-selector = ""
@@ -54,4 +54,11 @@ rule    = "GEN-004"
 path    = ".github/workflows/ci.yml"
 reason  = "basedpyright (recommended mode) is prooft's Python checker; GEN-004 only accepts pylint. Upstream: accept basedpyright/pyright."
 issue   = "https://github.com/forge-ci/prooft/issues/1"
+expires = "2027-02-01"
+
+[[exceptions]]
+rule    = "SEC-002"
+path    = ".github/workflows/ci.yml"
+reason  = "Only the public main-push signed-attestations job needs GitHub OIDC, to mint the Fulcio signing certificate after both hosted lanes pass."
+issue   = "https://github.com/forge-ci/prooft/issues/23"
 expires = "2027-02-01"

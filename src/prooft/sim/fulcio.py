@@ -28,11 +28,13 @@ from prooft.signing import (
     BUNDLE_MEDIA_TYPE,
     GITHUB_ISSUER,
     GITHUB_URL,
-    OID_BUILD_CONFIG_URI,
+    OID_BUILD_SIGNER_URI,
     OID_ISSUER,
+    OID_SOURCE_REPOSITORY_DIGEST,
     OID_SOURCE_REPOSITORY_ID,
     OID_SOURCE_REPOSITORY_OWNER_ID,
     OID_SOURCE_REPOSITORY_REF,
+    OID_SOURCE_REPOSITORY_URI,
     PAYLOAD_TYPE,
     LocalCA,
     pae,
@@ -52,6 +54,8 @@ def fake_token(
     job_workflow_ref: str,
     ref: str = "refs/heads/main",
     issuer: str = GITHUB_ISSUER,
+    repository: str = "",
+    sha: str = "",
 ) -> str:
     """An unsigned JWT with the GitHub Actions claims Fulcio reads."""
     claims = {
@@ -61,6 +65,8 @@ def fake_token(
         "repository_id": repository_id,
         "job_workflow_ref": job_workflow_ref,
         "ref": ref,
+        "repository": repository,
+        "sha": sha,
     }
     return ".".join([_b64url(b'{"alg":"none"}'), _b64url(json.dumps(claims).encode()), ""])
 
@@ -135,7 +141,9 @@ class FakeFulcio:
             .add_extension(_ext(OID_SOURCE_REPOSITORY_REF, claims["ref"]), critical=False)
             .add_extension(_ext(OID_SOURCE_REPOSITORY_ID, claims["repository_id"]), critical=False)
             .add_extension(_ext(OID_SOURCE_REPOSITORY_OWNER_ID, claims["repository_owner_id"]), critical=False)
-            .add_extension(_ext(OID_BUILD_CONFIG_URI, workflow_uri), critical=False)
+            .add_extension(_ext(OID_BUILD_SIGNER_URI, workflow_uri), critical=False)
+            .add_extension(_ext(OID_SOURCE_REPOSITORY_URI, GITHUB_URL + claims["repository"]), critical=False)
+            .add_extension(_ext(OID_SOURCE_REPOSITORY_DIGEST, claims["sha"]), critical=False)
             .sign(self.key, hashes.SHA256())
         )
         return key, cert
