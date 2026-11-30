@@ -40,6 +40,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
+import re
 from typing import TYPE_CHECKING, Protocol, cast
 
 from prooft.attestation import JsonValue, check_scope
@@ -57,10 +58,12 @@ GITHUB_URL = "https://github.com/"
 # Fulcio certificate extensions (https://github.com/sigstore/fulcio/blob/main/docs/oid-info.md).
 _FULCIO = "1.3.6.1.4.1.57264.1."
 OID_ISSUER = _FULCIO + "8"
+OID_BUILD_SIGNER_URI = _FULCIO + "9"
+OID_SOURCE_REPOSITORY_URI = _FULCIO + "12"
+OID_SOURCE_REPOSITORY_DIGEST = _FULCIO + "13"
 OID_SOURCE_REPOSITORY_REF = _FULCIO + "14"
 OID_SOURCE_REPOSITORY_ID = _FULCIO + "15"
 OID_SOURCE_REPOSITORY_OWNER_ID = _FULCIO + "17"
-OID_BUILD_CONFIG_URI = _FULCIO + "18"
 
 
 class BadSignature(ValueError):
@@ -113,6 +116,8 @@ class Identity:
     repository_id: str
     job_workflow_ref: str
     ref: str = ""
+    repository_uri: str = ""
+    repository_digest: str = ""
 
 
 @dataclass(frozen=True)
@@ -126,6 +131,7 @@ class Claim:
     key: str
     gates: tuple[str, ...]
     at: int
+    head: str = ""
 
     @classmethod
     def parse(cls, payload: bytes) -> Claim:
@@ -155,6 +161,7 @@ class Claim:
                 key=_str(pred.get("key", "")),
                 gates=tuple(_str(g) for g in _list(pred.get("gates"))),
                 at=at,
+                head=_str(pred.get("head", "")),
             )
         except (ValueError, TypeError) as exc:
             raise exc if isinstance(exc, BadSignature) else BadSignature(f"malformed statement: {exc}") from exc
@@ -165,6 +172,7 @@ class Signed:
     claim: Claim
     identity: Identity
     signed_at: float
+    payload: bytes
 
 
 class Signer(Protocol):
@@ -301,13 +309,15 @@ def identity_of(cert: Certificate) -> Identity:
             return ""
         return _der_utf8(value.value) if isinstance(value, x509.UnrecognizedExtension) else ""
 
-    build = ext(OID_BUILD_CONFIG_URI)
+    build = ext(OID_BUILD_SIGNER_URI)
     return Identity(
         issuer=ext(OID_ISSUER),
         repository_owner_id=ext(OID_SOURCE_REPOSITORY_OWNER_ID),
         repository_id=ext(OID_SOURCE_REPOSITORY_ID),
         job_workflow_ref=build.removeprefix(GITHUB_URL) if build.startswith(GITHUB_URL) else "",
         ref=ext(OID_SOURCE_REPOSITORY_REF),
+        repository_uri=ext(OID_SOURCE_REPOSITORY_URI),
+        repository_digest=ext(OID_SOURCE_REPOSITORY_DIGEST),
     )
 
 
@@ -365,7 +375,9 @@ class LocalCA:
             key.verify(parts.signature, pae(parts.payload_type, parts.payload), ec.ECDSA(hashes.SHA256()))
         except (InvalidSignature, ValueError, TypeError) as exc:
             raise exc if isinstance(exc, BadSignature) else BadSignature(f"signature does not verify: {exc!r}") from exc
-        return Signed(Claim.parse(parts.payload), identity_of(leaf), leaf.not_valid_before_utc.timestamp())
+        return Signed(
+            Claim.parse(parts.payload), identity_of(leaf), leaf.not_valid_before_utc.timestamp(), parts.payload
+        )
 
 
 @dataclass(frozen=True)
@@ -389,7 +401,7 @@ class SigstorePublic:
         if payload_type != PAYLOAD_TYPE:
             raise BadSignature(f"payload type {payload_type!r} is not {PAYLOAD_TYPE!r}")
         cert = parsed.signing_certificate
-        return Signed(Claim.parse(payload), identity_of(cert), cert.not_valid_before_utc.timestamp())
+        return Signed(Claim.parse(payload), identity_of(cert), cert.not_valid_before_utc.timestamp(), payload)
 
 
 @dataclass(frozen=True)
@@ -412,6 +424,30 @@ class SigstoreSigner:
         context = SigningContext.from_trust_config(ClientTrustConfig.production())
         with context.signer(IdentityToken(token), cache=False) as signer:
             return signer.sign_dsse(Statement(statement)).to_json().encode()
+
+
+def verify_ci(
+    proof: Signed, payload: bytes, *, repository: str, workflow: str, ref: str, head: str, checks: list[str]
+) -> None:
+    """Match a detached CI proof against caller-supplied expectations."""
+    if payload != proof.payload:
+        raise BadSignature("attestation payload differs from the signed payload")
+    who = proof.identity
+    if (who.issuer, who.repository_uri, who.job_workflow_ref, who.ref) != (
+        GITHUB_ISSUER,
+        GITHUB_URL + repository,
+        workflow,
+        ref,
+    ):
+        raise BadSignature("GitHub certificate identity does not match the expected repository, workflow and ref")
+    if not who.repository_id or proof.claim.scope != who.repository_id:
+        raise BadSignature("signed scope does not match the certificate repository ID")
+    if not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", head) or (
+        proof.claim.head != head or who.repository_digest != head
+    ):
+        raise BadSignature("head does not match the signed attestation and certificate")
+    if sorted(proof.claim.gates) != sorted(set(checks)):
+        raise BadSignature("signed check set differs from the expected check set")
 
 
 def trust_root(spec: str) -> TrustRoot:

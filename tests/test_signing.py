@@ -265,3 +265,58 @@ def test_live_sigstore_roundtrip(dev: Repo, tmp_path: Path) -> None:  # pragma: 
         }
     )
     assert dev.verify(scope="live", signed=SignedCheck(SigstorePublic(), owners, ledger)).state(GATE) is State.VALID
+
+
+@pytest.mark.parametrize(
+    ("overrides", "tamper", "error"),
+    [
+        ({}, False, ""),
+        ({"--repository": "other/app"}, False, "certificate"),
+        ({"--ref": "refs/heads/other"}, False, "certificate"),
+        ({"--workflow": "acme/app/.github/workflows/other.yml@refs/heads/main"}, False, "certificate"),
+        ({"--head": "0" * 40}, False, "head"),
+        ({"--check": "python/all/types"}, False, "check set"),
+        ({}, True, "payload"),
+    ],
+)
+def test_verify_signed_ci(
+    dev: Repo,
+    fulcio: FakeFulcio,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    overrides: dict[str, str],
+    tamper: bool,
+    error: str,
+) -> None:
+    head = dev.commit().sha
+    token = fake_token(
+        repository_owner_id="100", repository_id="200", job_workflow_ref=WORKFLOW, repository="acme/app", sha=head
+    )
+    monkeypatch.setattr("prooft.cli.SigstoreSigner", lambda: fulcio.signer(token))
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_SHA", head)
+    monkeypatch.setenv("GITHUB_REPOSITORY_ID", "200")
+    output = tmp_path / "lint"
+    prefix = ["-C", str(dev.root)]
+    assert main([*prefix, "sign-ci", "lint", str(output)]) == 0
+    assert dev.commit().sha == head
+    payload = output / "attestation.json"
+    if tamper:
+        payload.write_bytes(payload.read_bytes() + b" ")
+    ca = tmp_path / "ca.pem"
+    ca.write_bytes(fulcio.ca_pem)
+    expected = {
+        "--repository": "acme/app",
+        "--workflow": WORKFLOW,
+        "--ref": "refs/heads/main",
+        "--head": head,
+        "--check": GATE,
+        **overrides,
+    }
+    argv = [*prefix, "verify-signed", str(payload), str(output / "attestation.sigstore.json"), "--trust-root", str(ca)]
+    for flag, value in expected.items():
+        argv.extend([flag, value])
+    assert main(argv) == (1 if error else 0)
+    assert error in capsys.readouterr().err

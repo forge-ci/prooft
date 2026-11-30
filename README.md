@@ -230,6 +230,29 @@ another), not a forger. A scope claim becomes trustworthy only with signing
 
 ### Signed scoped attestations (record v3)
 
+The public `main` push workflow publishes a `prooft-signed-<sha>` artifact
+after the hosted lint and test lanes pass. Each lane directory contains
+`attestation.json` (an in-toto statement) and `attestation.sigstore.json`
+(the Sigstore bundle). The scope is the GitHub repository ID, and the
+statement binds the exact tested commit and the lane's check set. The CI
+signing step uses public Sigstore and Rekor.
+
+To verify the test lane from a downloaded artifact, supply the repository,
+workflow, ref, full commit SHA and checks expected by your policy. Repeat
+`--check` for each expected check.
+
+```sh
+prooft verify-signed tests/attestation.json tests/attestation.sigstore.json \
+  --repository forge-ci/prooft \
+  --workflow forge-ci/prooft/.github/workflows/ci.yml@refs/heads/main \
+  --ref refs/heads/main --head "$EXPECTED_SHA" --check python/linux-x64/test
+```
+
+Install `prooft[sign]` to verify a Sigstore bundle. Signal's policy will
+govern cross-tenant reuse. Local developer passes continue to use the
+existing unsigned trailers.
+
+
 `pip install prooft[sign]` adds Sigstore keyless signing. In a GitHub
 Actions job with `permissions: id-token: write`:
 
