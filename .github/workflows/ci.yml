@@ -142,7 +142,8 @@ jobs:
       - name: Sign and verify the passing lanes
         env:
           PYTHONPATH: src
-        run: uv run --no-project --with-requirements "$RUNNER_TEMP/prooft-sign.txt" python ci/sign_attestations.py
+        # A managed interpreter keeps Ubuntu's system Python packages out of Sigstore's environment.
+        run: uv run --no-project --managed-python --python 3.12 --with-requirements "$RUNNER_TEMP/prooft-sign.txt" python ci/sign_attestations.py
 
       - name: Upload the signed attestations
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
