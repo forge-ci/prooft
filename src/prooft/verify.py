@@ -44,7 +44,7 @@ import math
 import time
 
 from prooft.attestation import Attestation, Trailers
-from prooft.evidence import RemoteCheck, RemoteRecord, RemoteRefused, records
+from prooft.evidence import RemoteCheck, RemoteRecord, RemoteRefused, records, unreadable
 from prooft.git import Commit
 from prooft.policy import Gate, Policy
 from prooft.signing import BadSignature, SignedCheck, bundle_digest
@@ -245,11 +245,13 @@ def verify(
                 _judge(att, declared, commit, policy, now=current, keys=lane_keys, scope=scope, signed=signed)
             )
     for record in records(commit.message):
-        if record.gate in policy.gates and record.gate not in seen:
+        if record.gate not in policy.gates:
+            statuses.append(GateStatus(record.gate, State.UNDECLARED, "remote record for no gate in the policy"))
+        elif record.gate not in seen:
             seen.add(record.gate)
             statuses.append(_judge_remote(record, commit, policy, remote=None if scope else remote, now=current))
     statuses.extend(GateStatus(g, State.MISSING, "not attested: CI runs it") for g in policy.gates if g not in seen)
-    return Verdict(commit.sha, tuple(statuses), trailers.malformed)
+    return Verdict(commit.sha, tuple(statuses), (*trailers.malformed, *unreadable(commit.message)))
 
 
 @dataclass(frozen=True)

@@ -68,6 +68,8 @@ def check_sig(sig: str) -> str:
 Via = Literal["run", "reused"]
 
 _TRAILER = re.compile(rf"^{TRAILER_KEY}:\s*(?P<body>\{{.*\}})\s*$", re.MULTILINE)
+#: A record that was started (``{``) but never closed, e.g. cut off. Prose naming the key is not one.
+_CUT_OFF = re.compile(rf"^{TRAILER_KEY}:[ \t]*\{{(?:.*[^}}\s])?[ \t\r]*$", re.MULTILINE)
 
 JsonScalar: TypeAlias = str | int | float | bool | None
 JsonValue: TypeAlias = "JsonScalar | list[JsonValue] | dict[str, JsonValue]"
@@ -241,7 +243,7 @@ class Trailers:
     @classmethod
     def parse(cls, message: str) -> Trailers:
         good: list[Attestation] = []
-        bad: list[str] = []
+        bad = [f"malformed {TRAILER_KEY} trailer: the record is cut off" for _ in _CUT_OFF.finditer(message)]
         for match in _TRAILER.finditer(message):
             try:
                 good.append(Attestation.from_json(match.group("body")))

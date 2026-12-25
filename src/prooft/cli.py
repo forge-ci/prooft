@@ -7,6 +7,7 @@
            [--scope S --sign --ledger DIR]  sign the pass (Sigstore + GitHub OIDC, record v3)
     prooft remote --base REV         run soldr's remote-only lint; stamp what the signed result proves
     prooft verify [REV]              show every gate's state on REV (default HEAD)
+           [--require GATE ...]      fail unless each named gate is valid
            [--scope S --require-signed --scope-policy FILE --ledger DIR [--trust-root sigstore|CA.pem]]
     prooft plan --base REV [--head REV] [--title T] [--fork] [--github-output]
     prooft queue --pr-head REV --queue-head REV --base REV [--ledger DIR|github]
@@ -87,7 +88,12 @@ def _cmd_verify(repo: prooft.Repo, args: argparse.Namespace) -> int:
             trust_root(args.trust_root), ScopeOwners.load(args.scope_policy), DirLedger(Path(args.ledger))
         )
     evidence = DirLedger(Path(args.ledger)) if args.ledger else None
-    verdict = repo.verify(args.rev, scope=args.scope, signed=signed, evidence=evidence)
+    policy = repo.policy()
+    required: list[str] = list(dict.fromkeys(args.require))
+    unknown = [gate for gate in required if gate not in policy.gates]
+    if unknown:
+        raise ValueError(f"--require: not a gate in {policy.source}: {', '.join(map(repr, unknown))}")
+    verdict = repo.verify(args.rev, policy=policy, scope=args.scope, signed=signed, evidence=evidence)
     if args.json:
         rows = [{"gate": s.gate, "state": str(s.state), "detail": s.detail} for s in verdict.statuses]
         print(json.dumps(rows, indent=2))
@@ -96,7 +102,14 @@ def _cmd_verify(repo: prooft.Repo, args: argparse.Namespace) -> int:
             print(f"{status.state!s:13} {status.gate}  ({status.detail})")
         for problem in verdict.malformed:
             print(f"malformed     {problem}")
-    return 1 if verdict.errors or verdict.malformed else 0
+    lacking = 0
+    for gate in required:
+        # every record of the gate counts: a duplicate after a valid one still fails it
+        bad = [s.state for s in verdict.statuses if s.gate == gate and not s.ok]
+        if bad:
+            lacking += 1
+            print(f"prooft: required gate {gate} is {bad[0]}", file=sys.stderr)
+    return 1 if lacking or verdict.errors or verdict.malformed else 0
 
 
 def _cmd_remote(repo: prooft.Repo, args: argparse.Namespace) -> int:
@@ -315,8 +328,18 @@ def _parser() -> argparse.ArgumentParser:
     p_remote.add_argument("--ledger", default="", help="also copy the signed result here, for `plan --ledger`")
     p_remote.add_argument("--timeout", type=float, default=remote.DEFAULT_TIMEOUT, help="seconds (default: 3600)")
 
-    p_verify = sub.add_parser("verify", help="show every gate's state")
+    p_verify = sub.add_parser(
+        "verify",
+        help="show every gate's state",
+        description="Show every gate's state on REV.",
+        epilog="Exit status: 1 if any record is invalid or malformed, or a --require gate is not valid; 2 for an "
+        "unknown --require name or a usage or policy error; otherwise 0. So a gate with no attestation does not "
+        "fail unless --require names it: do not use a plain verify as a gate.",
+    )
     p_verify.add_argument("rev", nargs="?", default="HEAD")
+    p_verify.add_argument(
+        "--require", action="append", default=[], metavar="GATE", help="fail unless GATE is valid (repeatable)"
+    )
     p_verify.add_argument("--json", action="store_true")
     _add_scope(p_verify)
     p_verify.add_argument("--require-signed", action="store_true", help="accept only verified signed v3 proofs")
