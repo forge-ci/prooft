@@ -22,9 +22,10 @@ import time
 
 from prooft.adapters import soldr as soldr_adapter
 from prooft.attestation import Attestation, JsonValue, Trailers, Via, append
+from prooft.evidence import RemoteCheck, evidence_dir
 from prooft.git import Commit, Git
 from prooft.keys import lane_key
-from prooft.ledger import Ledger, credit
+from prooft.ledger import DirLedger, Ledger, credit
 from prooft.platforms import host_label, host_triple
 from prooft.policy import POLICY_FILE, Policy, PolicyError
 from prooft.signing import BundleSink, SignedCheck, Signer, statement
@@ -80,10 +81,23 @@ class Repo:
         now: float | None = None,
         scope: str = "",
         signed: SignedCheck | None = None,
+        evidence: DirLedger | None = None,
     ) -> Verdict:
-        """``signed`` requires signed v3 proofs for ``scope`` (``prooft verify --require-signed``)."""
+        """``signed`` requires signed v3 proofs for ``scope`` (``prooft verify --require-signed``).
+
+        ``evidence`` holds remote workers' signed results; this clone's own are used by default.
+        """
         policy = policy or self.policy()
-        return verify(self.commit(rev), policy, now=now, keys=self.keys(policy, rev), scope=scope, signed=signed)
+        remote = self._remote_check(policy, evidence or DirLedger(evidence_dir(self.git)))
+        return verify(
+            self.commit(rev), policy, now=now, keys=self.keys(policy, rev), scope=scope, signed=signed, remote=remote
+        )
+
+    @staticmethod
+    def _remote_check(policy: Policy, ledger: Ledger | None) -> RemoteCheck | None:
+        if policy.remote is None or not isinstance(ledger, DirLedger):
+            return None
+        return RemoteCheck(policy, ledger.evidence)
 
     # ── writing ──────────────────────────────────────────────────────────
 
@@ -260,7 +274,8 @@ class Repo:
         policy = self.policy(base)
         trusted, why = self.trust(base, head, title=title, fork=fork)
         keys = {**self.keys(policy, head), **(keys or {})}
-        verdict = verify(self.commit(head), policy, now=now, keys=keys, scope=scope)
+        remote = self._remote_check(policy, ledger)
+        verdict = verify(self.commit(head), policy, now=now, keys=keys, scope=scope, remote=remote)
         verdict = self._credit(verdict, policy, keys, ledger, now, scope=scope)
         return decide(policy, verdict, trusted=trusted, untrusted_reason=why)
 
@@ -316,11 +331,12 @@ class Repo:
             if not below:
                 trusted, why = False, f"an earlier group entry: {why_below}"
         keys = {**self.keys(policy, q.sha), **(keys or {})}
+        remote = self._remote_check(policy, ledger)
         if depth == 1 and q.tree == pr.tree:
-            verdict = verify(pr, policy, now=now, keys=keys, scope=scope)
+            verdict = verify(pr, policy, now=now, keys=keys, scope=scope, remote=remote)
         else:
             as_queued = Commit(q.sha, q.tree, q.parents, pr.message)
-            verdict = verify(as_queued, policy, now=now, keys=keys, scope=scope)
+            verdict = verify(as_queued, policy, now=now, keys=keys, scope=scope, remote=remote)
         verdict = self._credit(verdict, policy, keys, ledger, now, scope=scope)
         return decide(policy, verdict, trusted=trusted, untrusted_reason=why)
 

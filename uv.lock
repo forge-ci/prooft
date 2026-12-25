@@ -563,6 +563,9 @@ version = "0.3.2"
 source = { editable = "." }
 
 [package.optional-dependencies]
+remote = [
+    { name = "cryptography" },
+]
 sign = [
     { name = "sigstore", version = "4.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "sigstore", version = "4.6.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
@@ -571,6 +574,7 @@ sign = [
 [package.dev-dependencies]
 dev = [
     { name = "basedpyright" },
+    { name = "cryptography" },
     { name = "pytest" },
     { name = "ruff" },
     { name = "sigstore", version = "4.5.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -578,12 +582,16 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "sigstore", marker = "extra == 'sign'", specifier = ">=4.0" }]
-provides-extras = ["sign"]
+requires-dist = [
+    { name = "cryptography", marker = "extra == 'remote'", specifier = ">=42" },
+    { name = "sigstore", marker = "extra == 'sign'", specifier = ">=4.0" },
+]
+provides-extras = ["sign", "remote"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "basedpyright", specifier = ">=1.31" },
+    { name = "cryptography", specifier = ">=42" },
     { name = "pytest", specifier = ">=8" },
     { name = "ruff", specifier = ">=0.14" },
     { name = "sigstore", specifier = ">=4.0" },
