@@ -39,6 +39,8 @@ MODES = ("shadow", "enforce")  # shadow: an unattested push warns; enforce: the 
 
 _GATE = re.compile(r"^(?P<eco>[a-z]+)/(?P<platform>[A-Za-z0-9_.-]+)/(?P<check>[a-z0-9][a-z0-9-]*)$")
 _JOB = re.compile(r"^[^/:]+:[^:]+$")
+_KEY = re.compile(r"[0-9a-f]{64}")
+_SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 
 
 class PolicyError(ValueError):
@@ -65,6 +67,15 @@ class Gate:
 
 
 @dataclass(frozen=True)
+class RemotePolicy:
+    """Who may sign a remote result (``prooft remote``), and for which repository."""
+
+    repository: str
+    #: Ed25519 public keys (64 hex digits) of the approved workers.
+    worker_keys: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class Policy:
     gates: dict[str, Gate]
     jobs: dict[str, tuple[str, ...]]
@@ -77,6 +88,8 @@ class Policy:
     runs: dict[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
     #: lane -> declared stage; see ``stage()`` for the inferred default.
     stages: dict[str, str] = field(default_factory=dict[str, str])
+    #: ``remote:``; None means no remote result can prove anything here.
+    remote: RemotePolicy | None = None
 
     # ── loading ──────────────────────────────────────────────────────────
 
@@ -97,7 +110,7 @@ class Policy:
         if not isinstance(raw, dict):
             raise PolicyError([f"{source}: top level must be a mapping"])
         doc: dict[str, object] = raw  # pyright: ignore[reportUnknownVariableType]
-        unknown = set(doc) - {"version", "mode", "lanes", "gates", "jobs"}
+        unknown = set(doc) - {"version", "mode", "lanes", "gates", "jobs", "remote"}
         if unknown:
             problems.append(f"unknown top-level keys: {', '.join(sorted(unknown))}")
         if doc.get("version") != 1:
@@ -108,6 +121,7 @@ class Policy:
             problems.append(f"mode must be one of {', '.join(MODES)}")
         mode = str(mode)
         max_age, inputs, runs, stages = _lanes(doc.get("lanes"), problems)
+        remote = _remote(doc["remote"], problems) if "remote" in doc else None
 
         gates: dict[str, Gate] = {}
         for gate_path, spec in _mapping(doc.get("gates"), "gates", problems).items():
@@ -147,7 +161,7 @@ class Policy:
                 problems.append(f"lanes.{lane}.run: the lane proves no gate, so running it attests nothing")
         if problems:
             raise PolicyError([f"{source}: {p}" for p in problems])
-        return cls(gates, jobs, max_age, source, mode, inputs, runs, stages)
+        return cls(gates, jobs, max_age, source, mode, inputs, runs, stages, remote)
 
     # ── queries ──────────────────────────────────────────────────────────
 
@@ -189,6 +203,21 @@ def _mapping(value: object, where: str, problems: list[str]) -> dict[str, object
         problems.append(f"{where} must be a mapping")
         return {}
     return value  # pyright: ignore[reportUnknownVariableType]
+
+
+def _remote(value: object, problems: list[str]) -> RemotePolicy | None:
+    spec = _mapping(value, "remote", problems)
+    unknown = set(spec) - {"repository", "worker-keys"}
+    if unknown:
+        problems.append(f"remote: unknown keys {', '.join(sorted(unknown))}")
+    repository = spec.get("repository")
+    if not isinstance(repository, str) or not _SLUG.fullmatch(repository):
+        problems.append("remote.repository must be 'owner/repo'")
+    keys = spec.get("worker-keys")
+    if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and _KEY.fullmatch(k) for k in keys):  # pyright: ignore[reportUnknownVariableType]
+        problems.append("remote.worker-keys must be a non-empty list of 64-digit lowercase hex public keys")
+        return None
+    return RemotePolicy(str(repository), tuple(str(k) for k in keys))  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
 
 
 _LaneTables = tuple[dict[str, float], dict[str, tuple[str, ...]], dict[str, tuple[str, ...]], dict[str, str]]

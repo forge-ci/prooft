@@ -46,6 +46,7 @@ from prooft.verify import GateStatus, State, Verdict, fresh
 DEFAULT_NAME = "prooft-v1-{lane}-{key}"
 """Ledger entry name; obs-studio's hosted proofs use ``lane-proof-v1-{lane}-{key}``."""
 BUNDLE_NAME = "prooft-v3-{sig}.sigstore.json"
+REMOTE_NAME = "prooft-remote-{sig}.json"
 SCOPED_NAME = "prooft-v2-{scope}-{lane}-{key}"
 """What ``DEFAULT_NAME`` becomes for a scoped lookup (obs-studio: ``lane-proof-v2-{scope}-{lane}-{key}``)."""
 
@@ -112,6 +113,21 @@ class DirLedger:
     def bundle(self, sig: str) -> bytes | None:
         try:
             return self.bundle_path(sig).read_bytes()
+        except (OSError, ValueError):
+            return None
+
+    def record_evidence(self, evidence: bytes) -> str:
+        """Store a remote worker's signed result; return its sha256."""
+        sig = hashlib.sha256(evidence).hexdigest()
+        path = Path(self.root) / REMOTE_NAME.format(sig=sig)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(evidence)
+        return sig
+
+    def evidence(self, sig: str) -> bytes | None:
+        """A stored remote result. Its signature is checked by ``prooft.remote``, not trusted for being here."""
+        try:
+            return (Path(self.root) / REMOTE_NAME.format(sig=check_sig(sig))).read_bytes()
         except (OSError, ValueError):
             return None
 

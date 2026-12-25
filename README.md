@@ -172,6 +172,42 @@ a gate (`fmt` -> `rust/all/fmt`, `clippy --target T` -> `rust/T/clippy`,
 bare `clippy`/`dylint` -> the host triple). Only gates the policy declares
 are stamped. A failing step stamps nothing for itself, so CI runs it.
 
+## Remote gates: `prooft remote`
+
+```console
+$ prooft remote --base origin/main     # soldr lint --check --cross-dylint --remote-only
+attested rust/all/fmt
+attested rust/x86_64-unknown-linux-gnu/clippy
+```
+
+It never compiles Rust locally. It reads the signed v2 result soldr downloads
+(`target/attestation-v2.json`, soldr#4490) and stamps only when all of this holds;
+otherwise it exits 1 and writes no trailer:
+
+- the signature verifies against a worker key pinned in the **base** policy;
+- the result is for HEAD's commit and tree, was issued after this run started,
+  and names no other repository than the pinned one (soldr signs no name for a
+  worktree session; the tree id binds the bytes);
+- soldr exited 0, the signed exit codes are 0, every recorded step passed, and
+  every declared `rust/<target>/{clippy,dylint}` gate (plus `rust/all/fmt`) ran
+  with `./push`'s scope;
+- the worktree was clean, untracked files included, before and after, and HEAD
+  did not move.
+
+```yaml
+remote:
+  repository: owner/repo
+  worker-keys: [<64 hex digits of the worker's Ed25519 public key>]
+```
+
+The stamp is a `Ci-Remote-Attestation` trailer that names the signed result by
+sha256. `ci-lint` and older prooft do not read it, so the marker alone skips
+nothing. This clone keeps the result in `.git/prooft/remote/`. For hosted CI,
+save it with `prooft remote --ledger DIR`, carry `DIR` to the runner and pass
+`prooft plan --ledger DIR` (or `queue`); without it the jobs run. It credits only
+the exact tree the worker linted, and never satisfies `--scope` or
+`--require-signed`. Install `prooft[remote]` for signature checks.
+
 ## Python API
 
 ```python

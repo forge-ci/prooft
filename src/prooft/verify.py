@@ -44,6 +44,7 @@ import math
 import time
 
 from prooft.attestation import Attestation, Trailers
+from prooft.evidence import RemoteCheck, RemoteRecord, RemoteRefused, records
 from prooft.git import Commit
 from prooft.policy import Gate, Policy
 from prooft.signing import BadSignature, SignedCheck, bundle_digest
@@ -67,6 +68,7 @@ class State(str, Enum):
     BAD_SIGNATURE = "bad-signature"
     SCOPE_NOT_OWNED = "scope-not-owned"
     SUBJECT_MISMATCH = "subject-mismatch"
+    UNPROVEN = "unproven-remote"
 
     def __str__(self) -> str:
         return self.value
@@ -193,6 +195,20 @@ def _judge_signed(
     )
 
 
+def _judge_remote(
+    record: RemoteRecord, commit: Commit, policy: Policy, *, remote: RemoteCheck | None, now: float | None
+) -> GateStatus:
+    if remote is None:
+        return GateStatus(record.gate, State.UNPROVEN, "remote record, and no signed evidence to check it against")
+    try:
+        signed_at = remote.check(record, commit)
+    except RemoteRefused as exc:
+        return GateStatus(record.gate, State.UNPROVEN, str(exc))
+    if now is not None and not fresh(signed_at, now, policy.max_age_seconds(policy.gates[record.gate].lane)):
+        return GateStatus(record.gate, State.STALE, "remote result expired, or is from the future")
+    return GateStatus(record.gate, State.VALID, "signed remote worker result (same tree)")
+
+
 def verify(
     commit: Commit,
     policy: Policy,
@@ -202,11 +218,14 @@ def verify(
     keys: Mapping[str, str] | None = None,
     scope: str = "",
     signed: SignedCheck | None = None,
+    remote: RemoteCheck | None = None,
 ) -> Verdict:
     """Judge ``commit``'s trailers. ``scope`` (when set) is the scope every proof must carry.
     ``signed`` requires every proof to be a verified signed v3 record for ``scope``.
     ``keys`` maps lane -> input key *computed at this commit*;
-    an attestation whose key matches is valid even on another tree (rule 4/5 relaxation)."""
+    an attestation whose key matches is valid even on another tree (rule 4/5 relaxation).
+    ``remote`` checks the signed evidence behind ``Ci-Remote-Attestation`` records; without it, or under a
+    scope, such a record proves nothing."""
     if signed is not None and not scope:
         raise ValueError("signed verification needs a scope")
     current = (time.time() if now is None else now) if check_age else None
@@ -225,6 +244,10 @@ def verify(
             statuses.append(
                 _judge(att, declared, commit, policy, now=current, keys=lane_keys, scope=scope, signed=signed)
             )
+    for record in records(commit.message):
+        if record.gate in policy.gates and record.gate not in seen:
+            seen.add(record.gate)
+            statuses.append(_judge_remote(record, commit, policy, remote=None if scope else remote, now=current))
     statuses.extend(GateStatus(g, State.MISSING, "not attested: CI runs it") for g in policy.gates if g not in seen)
     return Verdict(commit.sha, tuple(statuses), trailers.malformed)
 

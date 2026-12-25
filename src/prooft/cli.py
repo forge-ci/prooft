@@ -5,6 +5,7 @@
     prooft check-build               exit 0 only when lint passed on the working tree, else 3
     prooft run LANE -- CMD...        run CMD; on success stamp HEAD for LANE's gates
            [--scope S --sign --ledger DIR]  sign the pass (Sigstore + GitHub OIDC, record v3)
+    prooft remote --base REV         run soldr's remote-only lint; stamp what the signed result proves
     prooft verify [REV]              show every gate's state on REV (default HEAD)
            [--scope S --require-signed --scope-policy FILE --ledger DIR [--trust-root sigstore|CA.pem]]
     prooft plan --base REV [--head REV] [--title T] [--fork] [--github-output]
@@ -31,7 +32,7 @@ import sys
 import time
 
 import prooft
-from prooft import hook, runner
+from prooft import hook, remote, runner
 from prooft.attestation import JsonValue, check_scope
 from prooft.ledger import DEFAULT_NAME, DirLedger, GitHubArtifacts, Ledger
 from prooft.policy import PolicyError
@@ -85,7 +86,8 @@ def _cmd_verify(repo: prooft.Repo, args: argparse.Namespace) -> int:
         signed = SignedCheck(
             trust_root(args.trust_root), ScopeOwners.load(args.scope_policy), DirLedger(Path(args.ledger))
         )
-    verdict = repo.verify(args.rev, scope=args.scope, signed=signed)
+    evidence = DirLedger(Path(args.ledger)) if args.ledger else None
+    verdict = repo.verify(args.rev, scope=args.scope, signed=signed, evidence=evidence)
     if args.json:
         rows = [{"gate": s.gate, "state": str(s.state), "detail": s.detail} for s in verdict.statuses]
         print(json.dumps(rows, indent=2))
@@ -95,6 +97,18 @@ def _cmd_verify(repo: prooft.Repo, args: argparse.Namespace) -> int:
         for problem in verdict.malformed:
             print(f"malformed     {problem}")
     return 1 if verdict.errors or verdict.malformed else 0
+
+
+def _cmd_remote(repo: prooft.Repo, args: argparse.Namespace) -> int:
+    ledger = Path(args.ledger) if args.ledger else None
+    try:
+        gates = remote.attest(repo, args.base, ledger=ledger, timeout=args.timeout)
+    except remote.RemoteRefused as exc:
+        print(f"prooft: remote: {exc}; nothing was stamped", file=sys.stderr)
+        return 1
+    for gate in gates:
+        print(f"attested {gate}")
+    return 0
 
 
 def _cmd_sign_ci(repo: prooft.Repo, args: argparse.Namespace) -> int:
@@ -267,6 +281,7 @@ COMMANDS = {
     "check-build": _cmd_check_build,
     "run": _cmd_run,
     "verify": _cmd_verify,
+    "remote": _cmd_remote,
     "sign-ci": _cmd_sign_ci,
     "verify-signed": _cmd_verify_signed,
     "lanes": _cmd_lanes,
@@ -295,13 +310,18 @@ def _parser() -> argparse.ArgumentParser:
     )
     p_run.add_argument("--ledger", default="", help="directory that stores the signed bundle (with --sign)")
 
+    p_remote = sub.add_parser("remote", help="stamp from a signed remote-only soldr lint result")
+    p_remote.add_argument("--base", required=True, help="trusted rev whose policy pins the worker keys and gates")
+    p_remote.add_argument("--ledger", default="", help="also copy the signed result here, for `plan --ledger`")
+    p_remote.add_argument("--timeout", type=float, default=remote.DEFAULT_TIMEOUT, help="seconds (default: 3600)")
+
     p_verify = sub.add_parser("verify", help="show every gate's state")
     p_verify.add_argument("rev", nargs="?", default="HEAD")
     p_verify.add_argument("--json", action="store_true")
     _add_scope(p_verify)
     p_verify.add_argument("--require-signed", action="store_true", help="accept only verified signed v3 proofs")
     p_verify.add_argument("--scope-policy", default="", help="scope-owner policy JSON (with --require-signed)")
-    p_verify.add_argument("--ledger", default="", help="directory holding the Sigstore bundles")
+    p_verify.add_argument("--ledger", default="", help="directory holding Sigstore bundles or remote results")
     p_verify.add_argument("--trust-root", default="sigstore", help="`sigstore` (public good) or a CA certificate PEM")
 
     p_sign_ci = sub.add_parser("sign-ci", help="sign an already passed CI lane using public Sigstore")
