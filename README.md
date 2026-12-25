@@ -141,6 +141,10 @@ prooft apply FILE|-            stamp HEAD with the bundle entries valid for HEAD
 prooft hook install [--force]  pre-push hook: warn (shadow) or refuse (enforce) an unattested head
 ```
 
+**Unreadable records.** If a commit carries a record that cannot be read (cut
+off, bad JSON, unknown version), `plan` and `queue` skip no job and name the
+record as the reason. Amend the commit message to remove it.
+
 **`verify` exit status.** A plain `verify` exits 0 even when no gate is
 attested, because some gates are left to CI on purpose; it exits 1 only for an
 invalid or malformed record. So do not use it as a gate. Name what must be
