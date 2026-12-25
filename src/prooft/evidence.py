@@ -21,6 +21,7 @@ FMT_GATE = "rust/all/fmt"
 LINT_GATE = "rust/all/lint"
 _TARGET_GATE = re.compile(r"rust/(?P<target>[^/]+)/(?P<tool>clippy|dylint)")
 _TRAILER = re.compile(rf"^{TRAILER_KEY}:\s*(?P<body>\{{.*\}})\s*$", re.MULTILINE)
+_STARTED = re.compile(rf"^{TRAILER_KEY}:[ \t]*\{{", re.MULTILINE)
 
 Statement = dict[str, object]
 
@@ -52,6 +53,12 @@ def records(message: str) -> tuple[RemoteRecord, ...]:
         if raw.get("v") == 1 and isinstance(gate, str) and isinstance(tree, str) and isinstance(evidence, str):
             out.append(RemoteRecord(gate, tree, evidence))
     return tuple(out)
+
+
+def unreadable(message: str) -> tuple[str, ...]:
+    """Remote records that were started but cannot be read (cut off, bad JSON, unknown version)."""
+    count = len(_STARTED.findall(message)) - len(records(message))
+    return (f"malformed {TRAILER_KEY} trailer",) * count
 
 
 def _object(value: object) -> dict[str, object]:

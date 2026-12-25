@@ -131,7 +131,7 @@ Exit codes: 0 ok, 1 a lane failed, 2 usage or policy error, 3 refused.
 
 ```text
 prooft run LANE -- CMD...      run CMD on a clean HEAD; on success stamp LANE's gates
-prooft verify [REV]            every gate's state on REV  (--scope NAME, --require-signed)
+prooft verify [REV]            every gate's state on REV  (--require GATE, --scope NAME, --require-signed)
 prooft plan --base REV         which jobs a PR run may skip  (--github-output, --json)
 prooft queue --base REV --pr-head REV [--queue-head REV]
 prooft lanes                   lanes and the gates each proves
@@ -139,6 +139,16 @@ prooft soldr [-- CMD]          soldr lint (porcelain) -> per-target Rust gates
 prooft emit [REV] [-o FILE]    REV's valid attestations as a JSON bundle
 prooft apply FILE|-            stamp HEAD with the bundle entries valid for HEAD
 prooft hook install [--force]  pre-push hook: warn (shadow) or refuse (enforce) an unattested head
+```
+
+**`verify` exit status.** A plain `verify` exits 0 even when no gate is
+attested, because some gates are left to CI on purpose; it exits 1 only for an
+invalid or malformed record. So do not use it as a gate. Name what must be
+proven, and it exits 1 unless each is `valid` (2 for a name the policy does not
+declare):
+
+```console
+$ prooft verify --require python/all/types --require python/linux-x64/test && git push
 ```
 
 `run` refuses a dirty tree, and refuses if the command changes tracked
