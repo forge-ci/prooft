@@ -94,17 +94,18 @@ class Verdict:
     malformed: tuple[str, ...]
 
     def state(self, gate: str) -> State:
-        for status in self.statuses:
-            if status.gate == gate:
-                return status.state
-        return State.MISSING
+        """``duplicate`` outranks whatever the first record of the gate was judged."""
+        states = [s.state for s in self.statuses if s.gate == gate]
+        if State.DUPLICATE in states:
+            return State.DUPLICATE
+        return states[0] if states else State.MISSING
 
     def ok(self, *gates: str) -> bool:
         return all(self.state(g) is State.VALID for g in gates)
 
     @property
     def valid(self) -> tuple[str, ...]:
-        return tuple(s.gate for s in self.statuses if s.ok)
+        return tuple(s.gate for s in self.statuses if s.ok and self.state(s.gate) is State.VALID)
 
     @property
     def errors(self) -> tuple[GateStatus, ...]:
@@ -244,9 +245,14 @@ def verify(
             statuses.append(
                 _judge(att, declared, commit, policy, now=current, keys=lane_keys, scope=scope, signed=signed)
             )
+    remote_seen: set[str] = set()
     for record in records(commit.message):
+        repeated = record.gate in remote_seen
+        remote_seen.add(record.gate)
         if record.gate not in policy.gates:
             statuses.append(GateStatus(record.gate, State.UNDECLARED, "remote record for no gate in the policy"))
+        elif repeated:
+            statuses.append(GateStatus(record.gate, State.DUPLICATE, "remote record repeated"))
         elif record.gate not in seen:
             seen.add(record.gate)
             statuses.append(_judge_remote(record, commit, policy, remote=None if scope else remote, now=current))
