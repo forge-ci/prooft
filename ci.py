@@ -11,7 +11,7 @@
     ./ci.py all                 fmt, lint, types, test (continues past failures)
     ./ci.py attest LANE         run LANE's gates, then stamp HEAD with prooft
 
-Lanes (see ci-attestations.yml): ``lint`` = fmt + lint + types, ``tests`` = test.
+Lanes (see ci-attestations.yml): ``py-static`` = fmt + lint + types, ``tests`` = test.
 """
 
 from __future__ import annotations
@@ -90,7 +90,7 @@ def gate_precheck(_: list[str]) -> int:
     return subprocess.run(cmd, cwd=ROOT, env=env, check=False).returncode
 
 
-LANES: dict[str, tuple[str, ...]] = {"lint": ("fmt", "lint", "types"), "tests": ("test",)}
+LANES: dict[str, tuple[str, ...]] = {"py-static": ("fmt", "lint", "types"), "tests": ("test",)}
 
 
 def gate_attest(extra: list[str]) -> int:

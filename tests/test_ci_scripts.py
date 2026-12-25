@@ -12,6 +12,7 @@ from types import ModuleType
 
 import pytest
 
+from prooft.policy import Policy
 from prooft.repo import Repo
 from prooft.sim.github import FakeGitHub
 from tests.conftest import commit
@@ -100,3 +101,13 @@ def test_verify_merge_group_without_a_pr_skips_nothing(hub: FakeGitHub, tmp_path
     base = hub.clone("base")
     env = {"EVENT_NAME": "merge_group", "BASE_SHA": base.commit().sha, "HEAD_SHA": base.commit().sha, "QUEUE_REF": "x"}
     assert run_verify(base, env, tmp_path) == {"skip_fast": "false", "skip_test-linux-x64": "false"}
+
+
+def test_python_lint_gates_follow_gate_020() -> None:
+    # GATE-020: the three Python lint gates, on lane py-static, run by the lint job and signed on main.
+    checks = [f"python/all/{check}" for check in ("basedpyright", "ruff-check", "ruff-format")]
+    policy = Policy.parse((ROOT / "ci-attestations.yml").read_text(encoding="utf-8"))
+    assert sorted(path for path, gate in policy.gates.items() if gate.lane == "py-static") == checks
+    assert sorted(policy.jobs["ci.yml:fast"]) == checks
+    assert sorted(load("sign_attestations").CHECKS["py-static"]) == checks
+    assert load("../ci").LANES["py-static"] == ("fmt", "lint", "types")
