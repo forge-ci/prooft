@@ -4,6 +4,11 @@ name: ci
 # Ci-Attestation trailers against the PR base's ci-attestations.yml and
 # emits skip_<job>; a job whose gates are all proven is skipped, and
 # `CI OK` credits that skip only when `verify` said so.
+#
+# Runners (#26): with vars.FORGE_POOL_LABELS unset, and always for fork PRs,
+# every job is GitHub-hosted. Once it is set, `verify` and `CI OK` run on
+# forge-quick and `fast`/`test-linux-x64` on a leased Dell runner. Set it only
+# after the repository is in the forge runner groups, or jobs queue forever.
 
 on:
   pull_request:
@@ -30,8 +35,8 @@ jobs:
 
   verify:
     name: verify
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     permissions:
       contents: read
       pull-requests: read # merge_group: resolve the queued PR's head sha
@@ -61,11 +66,37 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 ci/verify.py
 
+  fast-pool:
+    name: select fast runner
+    needs: [verify]
+    if: >-
+      needs.verify.outputs.skip_fast != 'true' && vars.FORGE_POOL_LABELS != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.pool.outputs.runs-on }}
+    steps:
+      - name: Reserve a leased Dell runner
+        id: pool
+        uses: forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-job: fast
+          fallback: ubuntu-24.04
+
   fast:
     name: fast
-    needs: [verify]
-    if: needs.verify.outputs.skip_fast != 'true'
-    runs-on: ubuntu-24.04
+    needs: [verify, fast-pool]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      needs.verify.outputs.skip_fast != 'true'
+    runs-on: ${{ fromJSON(needs.fast-pool.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -79,11 +110,37 @@ jobs:
       - name: fmt, lint, types
         run: python3 ci.py fmt lint types
 
+  test-pool:
+    name: select test runner
+    needs: [verify]
+    if: >-
+      needs.verify.outputs.skip_test-linux-x64 != 'true' && vars.FORGE_POOL_LABELS != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      runs-on: ${{ steps.pool.outputs.runs-on }}
+    steps:
+      - name: Reserve a leased Dell runner
+        id: pool
+        uses: forge-ci/ci.yml/actions/pool-select@837ae7f3ed55d1aaa74044601a62842845400d67
+        with:
+          labels: ${{ vars.FORGE_POOL_LABELS }}
+          onboarded-labels: ${{ vars.FORGE_POOL_LABELS }}
+          source: lease
+          lease-job: test
+          fallback: ubuntu-24.04
+
   test-linux-x64:
     name: test-linux-x64
-    needs: [verify]
-    if: needs.verify.outputs.skip_test-linux-x64 != 'true'
-    runs-on: ubuntu-24.04
+    needs: [verify, test-pool]
+    if: >-
+      !cancelled() && needs.verify.result == 'success' &&
+      needs.verify.outputs.skip_test-linux-x64 != 'true'
+    runs-on: ${{ fromJSON(needs.test-pool.outputs.runs-on || '"ubuntu-24.04"') }}
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -101,8 +158,8 @@ jobs:
     name: CI OK
     if: ${{ always() }}
     needs: [precheck, verify, fast, test-linux-x64]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    runs-on: ${{ vars.FORGE_POOL_LABELS != '' && vars.FORGE_QUICK_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.FORGE_QUICK_LABELS) || 'ubuntu-24.04' }}
+    timeout-minutes: 2
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -116,7 +173,7 @@ jobs:
     name: signed-attestations
     needs: [ci-ok, fast, test-linux-x64]
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       toJSON(github.event.repository.private) == 'false' &&
       needs.ci-ok.result == 'success' && needs.fast.result == 'success' && needs.test-linux-x64.result == 'success'
     runs-on: ubuntu-24.04

@@ -37,10 +37,10 @@ cache  = "none"
 
 [allow]
 workflows     = { "ci.yml" = ["pull_request", "merge_group", "push:main", "workflow_dispatch"], "ci-pre.yml" = ["workflow_call"] }
-actions       = ["actions/checkout", "astral-sh/setup-uv", "actions/upload-artifact"]
+actions       = ["actions/checkout", "astral-sh/setup-uv", "actions/upload-artifact", "forge-ci/ci.yml"]
 setup-uv      = { require = { save-cache = "false" } }
 tools         = ["uv", "python3", "git"]
-permissions   = { "actions: write" = ["cache-janitor"], "pull-requests: read" = ["verify"], "id-token: write" = ["signed-attestations"] }
+permissions   = { "actions: write" = ["cache-janitor"], "pull-requests: read" = ["verify"], "id-token: write" = ["signed-attestations", "fast-pool", "test-pool"] }
 secrets       = []
 platform-code = ["src/prooft/platforms/**"]
 platform-selector = ""
