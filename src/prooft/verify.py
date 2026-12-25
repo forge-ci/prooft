@@ -32,7 +32,8 @@ Only this mode is a security boundary.
 
 A declared gate with no trailer is ``missing``: omission means "not run", and
 CI runs it. A job skips only when the head is trusted and every gate it lists
-is ``valid``.
+is ``valid``. A commit with a record that cannot be read skips no job at all,
+because the gate that record named may be unknowable.
 """
 
 from __future__ import annotations
@@ -295,6 +296,10 @@ class Plan:
 
 
 def decide(policy: Policy, verdict: Verdict, *, trusted: bool = True, untrusted_reason: str = "") -> Plan:
+    if trusted and verdict.malformed:
+        # the record may have named any gate, so no proof on this commit can be taken at its word
+        trusted = False
+        untrusted_reason = f"unreadable record on the commit (amend its message): {'; '.join(verdict.malformed)}"
     decisions: list[JobDecision] = []
     for job, gates in policy.jobs.items():
         if not trusted:
