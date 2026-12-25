@@ -4,7 +4,8 @@ mode: shadow
 lanes:
   # A proof stays valid across a rebase / a moved main while these files are unchanged.
   # `run`: what the bare `prooft` runner executes; lint runs before tests.
-  lint:
+  py-static:
+    stage: lint
     run: [python, ci.py, fmt, lint, types]
     max-age-hours: 24
     # ruff format also checks Markdown code blocks, so *.md is a lint input
@@ -14,10 +15,10 @@ lanes:
     max-age-hours: 24
     inputs: ["src/**", "tests/**", "ci/**", ci.py, pyproject.toml, uv.lock]
 gates:
-  python/all/fmt: {lane: lint}
-  python/all/lint: {lane: lint}
-  python/all/types: {lane: lint}
+  python/all/basedpyright: {lane: py-static}
+  python/all/ruff-check: {lane: py-static}
+  python/all/ruff-format: {lane: py-static}
   python/linux-x64/test: {lane: tests}
 jobs:
-  ci.yml:fast: [python/all/fmt, python/all/lint, python/all/types]
+  ci.yml:fast: [python/all/basedpyright, python/all/ruff-check, python/all/ruff-format]
   ci.yml:test-linux-x64: [python/linux-x64/test]

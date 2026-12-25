@@ -8,7 +8,7 @@ from pathlib import Path
 from prooft.cli import main
 
 CHECKS = {
-    "lint": ["python/all/fmt", "python/all/lint", "python/all/types"],
+    "py-static": ["python/all/basedpyright", "python/all/ruff-check", "python/all/ruff-format"],
     "tests": ["python/linux-x64/test"],
 }
 
