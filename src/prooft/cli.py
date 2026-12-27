@@ -4,11 +4,15 @@
                                      the runner: lint (assumed), then tests, then push and PR
     prooft check-build               exit 0 only when lint passed on the working tree, else 3
     prooft run LANE -- CMD...        run CMD; on success stamp HEAD for LANE's gates
-           [--scope S --sign --ledger DIR]  sign the pass (Sigstore + GitHub OIDC, record v3)
+           [--format legacy|v3] [--emit-compat] [--scope S --sign --ledger DIR]
     prooft remote --base REV         run soldr's remote-only lint; stamp what the signed result proves
-    prooft verify [REV]              show every gate's state on REV (default HEAD)
+    prooft verify [REV]              show every gate's state on REV (default HEAD; dual v1/v2 + v3)
            [--require GATE ...]      fail unless each named gate is valid
            [--scope S --require-signed --scope-policy FILE --ledger DIR [--trust-root sigstore|CA.pem]]
+    prooft verify-dag --base REV     walk Git-DAG from HEAD to merge-base and compose domain proofs
+           [--head REV] [--mode local-writer|hosted-writer|external-fork|release] [--require-domain D ...]
+           (alias: `prooft dag-verify`)
+    prooft sign-ci LANE OUT          sign an already passed CI lane/surface (--format legacy|v3 [--emit-compat])
     prooft plan --base REV [--head REV] [--title T] [--fork] [--github-output]
     prooft queue --pr-head REV --queue-head REV --base REV [--ledger DIR|github]
     prooft lanes                     list lanes and the gates each proves
@@ -26,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
+from enum import Enum
 import json
 import os
 from pathlib import Path
@@ -35,10 +40,50 @@ import time
 import prooft
 from prooft import hook, remote, runner
 from prooft.attestation import JsonValue, check_scope
+from prooft.dag import (
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_NODES,
+    BaseAnchorVerifier,
+    HostedOidcProofProvider,
+    OidcBaseAnchorVerifier,
+    OptimisticLocalBaseAnchor,
+    TrustContext,
+    TrustMode,
+    parse_trust_mode,
+)
+from prooft.git import Commit
 from prooft.ledger import DEFAULT_NAME, DirLedger, GitHubArtifacts, Ledger
 from prooft.policy import PolicyError
-from prooft.signing import BadSignature, ScopeOwners, SignedCheck, SigstoreSigner, statement, trust_root, verify_ci
+from prooft.proof_v3 import CiProof
+from prooft.signing import (
+    BadSignature,
+    ScopeOwners,
+    SignedCheck,
+    SigstoreSigner,
+    bundle_digest,
+    proof_statement,
+    statement,
+    trust_root,
+    verify_ci,
+)
 from prooft.verify import Plan
+
+
+class OutputFormat(Enum):
+    """Trailer / attestation emission format."""
+
+    LEGACY = "legacy"
+    V3 = "v3"
+
+
+_FORMAT_BY_WIRE: dict[str, OutputFormat] = {"legacy": OutputFormat.LEGACY, "v3": OutputFormat.V3}
+
+
+def _parse_output_format(raw: str) -> OutputFormat:  # stringly: edge
+    fmt = _FORMAT_BY_WIRE.get(raw)
+    if fmt is None:
+        raise ValueError(f"unsupported --format {raw!r}: expected legacy or v3")
+    return fmt
 
 
 def _plan_report(plan: Plan, as_json: bool) -> str:
@@ -64,17 +109,53 @@ def _write_outputs(plan: Plan) -> None:
             handle.write(f"{key}={value}\n")
 
 
+def _run_flag_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(add_help=False)
+    _add_scope(p, "stamp the attestation with this scope (version 2/3 record)")
+    p.add_argument("--format", choices=["legacy", "v3"], default="legacy")
+    p.add_argument("--emit-compat", action="store_true")
+    p.add_argument("--sign", action="store_true")
+    p.add_argument("--ledger", default="")
+    return p
+
+
+def _extract_run_cmd(args: argparse.Namespace) -> list[str]:
+    raw_cmd = [str(c) for c in args.cmd]
+    if "--" not in raw_cmd:
+        return raw_cmd
+    sep = raw_cmd.index("--")
+    pre_flags, cmd = raw_cmd[:sep], raw_cmd[sep + 1 :]
+    if pre_flags:
+        extra = _run_flag_parser().parse_args(pre_flags)
+        for attr in ("scope", "emit_compat", "sign", "ledger"):
+            val = getattr(extra, attr)
+            if val:
+                setattr(args, attr, val)
+        if extra.format != "legacy":
+            args.format = extra.format
+    return cmd
+
+
 def _cmd_run(repo: prooft.Repo, args: argparse.Namespace) -> int:
-    cmd = [str(c) for c in args.cmd]
-    if cmd[:1] == ["--"]:
-        cmd = cmd[1:]
+    cmd = _extract_run_cmd(args)
     if not cmd:
         raise ValueError("run needs a command after --")
     if args.sign and (not args.scope or not args.ledger):
         raise ValueError("--sign needs --scope and --ledger DIR (where the bundle is stored)")
     bundles = DirLedger(Path(args.ledger)) if args.sign else None
     signer = SigstoreSigner() if args.sign else None
-    sha = repo.lane(args.lane).run(cmd, scope=args.scope, signer=signer, bundles=bundles)
+    fmt = _parse_output_format(args.format)
+    if fmt is OutputFormat.V3:
+        sha = repo.run_surface(
+            args.lane,
+            cmd,
+            scope=args.scope,
+            emit_compat=args.emit_compat,
+            signer=signer,
+            bundles=bundles,
+        )
+    else:
+        sha = repo.lane(args.lane).run(cmd, scope=args.scope, signer=signer, bundles=bundles)
     print(f"attested {args.lane} on {sha[:12]}")
     return 0
 
@@ -131,7 +212,33 @@ def _cmd_sign_ci(repo: prooft.Repo, args: argparse.Namespace) -> int:
     scope = check_scope(os.environ.get("GITHUB_REPOSITORY_ID", ""))
     if not scope.isascii() or not scope.isdecimal():
         raise ValueError("sign-ci requires GITHUB_REPOSITORY_ID")
-    lane = repo.lane(args.lane, policy=repo.policy(head.sha))
+    policy = repo.policy(head.sha)
+    output = Path(args.output)
+    output.mkdir(parents=True, exist_ok=True)
+    fmt = _parse_output_format(args.format)
+    signer = SigstoreSigner()
+    if fmt is OutputFormat.V3:
+        _sign_ci_v3(repo, head=head, policy=policy, surface_name=args.lane, scope=scope, output=output, signer=signer)
+        if args.emit_compat and repo.lane(args.lane, policy=policy).gates:
+            _sign_ci_legacy(
+                repo, head=head, policy=policy, lane_name=args.lane, scope=scope, output=output, signer=signer
+            )
+        return 0
+    _sign_ci_legacy(repo, head=head, policy=policy, lane_name=args.lane, scope=scope, output=output, signer=signer)
+    return 0
+
+
+def _sign_ci_legacy(
+    repo: prooft.Repo,
+    *,
+    head: Commit,
+    policy: prooft.Policy,
+    lane_name: str,
+    scope: str,
+    output: Path,
+    signer: SigstoreSigner,
+) -> None:
+    lane = repo.lane(lane_name, policy=policy)
     if not lane.gates:
         raise ValueError(f"lane {lane.name!r} proves no checks")
     gates: list[JsonValue] = [*sorted(lane.gates)]
@@ -147,12 +254,98 @@ def _cmd_sign_ci(repo: prooft.Repo, args: argparse.Namespace) -> int:
             "at": int(time.time()),
         },
     )
-    bundle = SigstoreSigner().sign(payload)
-    output = Path(args.output)
-    output.mkdir(parents=True, exist_ok=True)
+    bundle = signer.sign(payload)
     (output / "attestation.json").write_bytes(payload)
     (output / "attestation.sigstore.json").write_bytes(bundle)
-    return 0
+
+
+def _sign_ci_v3(
+    repo: prooft.Repo,
+    *,
+    head: Commit,
+    policy: prooft.Policy,
+    surface_name: str,
+    scope: str,
+    output: Path,
+    signer: SigstoreSigner,
+) -> None:
+    spec = policy.surfaces.get(surface_name)
+    if spec is None:
+        raise ValueError(f"surface {surface_name!r} is not declared in {policy.source}")
+    all_digests = repo.domain_digests(policy, head.sha)
+    domains = {dom: all_digests[dom] for dom in spec.proves_domains if dom in all_digests}
+    if len(domains) != len(spec.proves_domains):
+        raise ValueError(f"surface {surface_name!r} references undeclared domain(s)")
+    now_ts = int(time.time())
+    payload = proof_statement(
+        tree=head.tree,
+        parents=head.parents,
+        predicate={
+            "v": 3,
+            "scope": scope,
+            "head": head.sha,
+            "surface": spec.name,
+            "cmd": spec.canonical_cmd,
+            "domains": {k: domains[k] for k in sorted(domains)},
+            "at": now_ts,
+        },
+    )
+    bundle = signer.sign(payload)
+    trailer = CiProof.new_oidc(
+        surface=spec.name,
+        cmd=spec.canonical_cmd,
+        domains=domains,
+        tree=head.tree,
+        parents=head.parents,
+        bundle_sha256=bundle_digest(bundle),
+        scope=scope,
+        at=now_ts,
+    ).to_trailer()
+    (output / "proof-v3.json").write_bytes(payload)
+    (output / "proof-v3.sigstore.json").write_bytes(bundle)
+    (output / "proof-v3.trailer.txt").write_text(trailer + "\n", encoding="utf-8")
+
+
+def _cmd_verify_dag(repo: prooft.Repo, args: argparse.Namespace) -> int:
+    policy = repo.policy(args.base)
+    required: list[str] = list(dict.fromkeys(args.require_domain)) or sorted(policy.domains)
+    unknown = [dom for dom in required if dom not in policy.domains]
+    if unknown:
+        raise ValueError(f"--require-domain: not a domain in {policy.source}: {', '.join(map(repr, unknown))}")
+    mode = parse_trust_mode(args.mode)
+    signed_check: SignedCheck | None = None
+    hosted_proofs: HostedOidcProofProvider | None = None
+    base_verifier: BaseAnchorVerifier | None = None
+    if args.scope_policy and args.ledger:
+        ledger_dir = Path(args.ledger)
+        signed_check = SignedCheck(
+            trust_root(args.trust_root), ScopeOwners.load(args.scope_policy), DirLedger(ledger_dir)
+        )
+        if args.scope:
+            hosted_proofs = HostedOidcProofProvider(signed_check, args.scope, bundle_dir=ledger_dir)
+            base_verifier = OidcBaseAnchorVerifier(signed_check, args.scope, bundle_dir=ledger_dir)
+    if args.optimistic_base and mode is TrustMode.LOCAL_WRITER and base_verifier is None:
+        base_verifier = OptimisticLocalBaseAnchor(remote_ref=args.base)
+    ctx = TrustContext(
+        mode=mode,
+        scope=args.scope,
+        signed_check=signed_check,
+        hosted_proofs=hosted_proofs,
+        base_verifier=base_verifier,
+        max_depth=args.max_depth,
+        max_nodes=args.max_nodes,
+    )
+    resolution = repo.resolve_dag(args.base, args.head, policy=policy, trust=ctx)
+    if args.json:
+        print(json.dumps(resolution.to_dict(), indent=2))
+    else:
+        for name in sorted(resolution.domains):
+            dom = resolution.domains[name]
+            print(f"{dom.status.value:13} {name}  ({dom.detail})")
+        if resolution.failed_closed:
+            print(f"failed-closed {resolution.failure.value}: {resolution.failure_detail}", file=sys.stderr)
+    missing = [dom for dom in required if not resolution.is_domain_proven(dom)]
+    return 1 if resolution.failed_closed or missing else 0
 
 
 def _cmd_verify_signed(_repo: prooft.Repo, args: argparse.Namespace) -> int:
@@ -294,6 +487,8 @@ COMMANDS = {
     "check-build": _cmd_check_build,
     "run": _cmd_run,
     "verify": _cmd_verify,
+    "verify-dag": _cmd_verify_dag,
+    "dag-verify": _cmd_verify_dag,
     "remote": _cmd_remote,
     "sign-ci": _cmd_sign_ci,
     "verify-signed": _cmd_verify_signed,
@@ -314,10 +509,16 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"prooft {prooft.__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_run = sub.add_parser("run", help="run a lane and stamp HEAD on success")
+    p_run = sub.add_parser("run", help="run a lane or v3 surface and stamp HEAD on success")
     p_run.add_argument("lane")
     p_run.add_argument("cmd", nargs=argparse.REMAINDER)
-    _add_scope(p_run, "stamp the attestation with this scope (version 2 record)")
+    _add_scope(p_run, "stamp the attestation with this scope (version 2/3 record)")
+    p_run.add_argument("--format", choices=["legacy", "v3"], default="legacy", help="trailer format (default: legacy)")
+    p_run.add_argument(
+        "--emit-compat",
+        action="store_true",
+        help="with --format v3, also emit legacy Ci-Attestation trailers during migration",
+    )
     p_run.add_argument(
         "--sign", action="store_true", help="sign with Sigstore + the job's OIDC identity (v3; prooft[sign])"
     )
@@ -347,9 +548,50 @@ def _parser() -> argparse.ArgumentParser:
     p_verify.add_argument("--ledger", default="", help="directory holding Sigstore bundles or remote results")
     p_verify.add_argument("--trust-root", default="sigstore", help="`sigstore` (public good) or a CA certificate PEM")
 
-    p_sign_ci = sub.add_parser("sign-ci", help="sign an already passed CI lane using public Sigstore")
+    p_sign_ci = sub.add_parser("sign-ci", help="sign an already passed CI lane or v3 surface using public Sigstore")
     p_sign_ci.add_argument("lane")
     p_sign_ci.add_argument("output", help="directory for the attestation and its Sigstore bundle")
+    p_sign_ci.add_argument(
+        "--format", choices=["legacy", "v3"], default="legacy", help="output format (default: legacy)"
+    )
+    p_sign_ci.add_argument(
+        "--emit-compat",
+        action="store_true",
+        help="with --format v3, also write legacy attestation.json + attestation.sigstore.json",
+    )
+
+    p_dag = sub.add_parser(
+        "verify-dag",
+        aliases=["dag-verify"],
+        help="walk Git-DAG from HEAD to merge-base and compose domain proofs (v1/v2 + v3)",
+    )
+    p_dag.add_argument("--base", required=True, help="trusted base rev (policy source and merge-base anchor)")
+    p_dag.add_argument("--head", default="HEAD", help="commit rev to verify (default: HEAD)")
+    _add_scope(p_dag, "require proofs from this scope")
+    p_dag.add_argument(
+        "--mode",
+        choices=["local-writer", "hosted-writer", "external-fork", "release"],
+        default="hosted-writer",
+        help="trust boundary mode (default: hosted-writer)",
+    )
+    p_dag.add_argument(
+        "--require-domain",
+        action="append",
+        default=[],
+        metavar="DOMAIN",
+        help="fail unless DOMAIN is proven (repeatable; default: all policy domains)",
+    )
+    p_dag.add_argument("--ledger", default="", help="directory holding OIDC Sigstore bundles")
+    p_dag.add_argument("--scope-policy", default="", help="scope-owner policy JSON for OIDC verification")
+    p_dag.add_argument("--trust-root", default="sigstore", help="`sigstore` (public good) or a CA certificate PEM")
+    p_dag.add_argument(
+        "--optimistic-base",
+        action="store_true",
+        help="in local-writer mode only, treat merge-base as an optimistic base anchor",
+    )
+    p_dag.add_argument("--max-depth", type=int, default=DEFAULT_MAX_DEPTH, help="max BFS depth (default: 32)")
+    p_dag.add_argument("--max-nodes", type=int, default=DEFAULT_MAX_NODES, help="max BFS visited nodes (default: 64)")
+    p_dag.add_argument("--json", action="store_true", help="output JSON resolution report")
 
     p_signed = sub.add_parser("verify-signed", help="verify a detached CI attestation")
     p_signed.add_argument("payload")

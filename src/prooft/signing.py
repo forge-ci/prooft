@@ -44,12 +44,14 @@ import re
 from typing import TYPE_CHECKING, Protocol, cast
 
 from prooft.attestation import JsonValue, check_scope
+from prooft.proof_v3 import check_domain_digest, check_proof_scope
 
 if TYPE_CHECKING:
     from cryptography.x509 import Certificate
 
 STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 PREDICATE_TYPE = "https://forge-ci.com/prooft/attestation/v3"
+PROOF_PREDICATE_TYPE = "https://forge-ci.com/prooft/proof/v3"
 PAYLOAD_TYPE = "application/vnd.in-toto+json"
 BUNDLE_MEDIA_TYPE = "application/vnd.dev.sigstore.bundle.v0.3+json"
 GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
@@ -77,12 +79,27 @@ def bundle_digest(bundle: bytes) -> str:
 
 def statement(*, tree: str, parents: tuple[str, ...] | list[str], predicate: Mapping[str, JsonValue]) -> bytes:
     """The in-toto Statement v1 a lane pass signs (canonical JSON)."""
+    return _statement_with_type(tree=tree, parents=parents, predicate_type=PREDICATE_TYPE, predicate=predicate)
+
+
+def proof_statement(*, tree: str, parents: tuple[str, ...] | list[str], predicate: Mapping[str, JsonValue]) -> bytes:
+    """The in-toto Statement v1 for a ``Ci-Proof:`` v3 command-surface pass."""
+    return _statement_with_type(tree=tree, parents=parents, predicate_type=PROOF_PREDICATE_TYPE, predicate=predicate)
+
+
+def _statement_with_type(
+    *,
+    tree: str,
+    parents: tuple[str, ...] | list[str],
+    predicate_type: str,
+    predicate: Mapping[str, JsonValue],
+) -> bytes:
     subject: list[JsonValue] = [_subject("git-tree", tree)]
     subject.extend(_subject("git-parent", parent) for parent in parents)
     body: dict[str, JsonValue] = {
         "_type": STATEMENT_TYPE,
         "subject": subject,
-        "predicateType": PREDICATE_TYPE,
+        "predicateType": predicate_type,
         "predicate": dict(predicate),
     }
     return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
@@ -170,6 +187,88 @@ class Claim:
 @dataclass(frozen=True)
 class Signed:
     claim: Claim
+    identity: Identity
+    signed_at: float
+    payload: bytes
+
+
+@dataclass(frozen=True)
+class ProofClaim:
+    """The signed in-toto statement for a ``Ci-Proof:`` v3 command-surface pass."""
+
+    tree: str
+    parents: tuple[str, ...]
+    scope: str
+    surface: str
+    cmd: str
+    domains: Mapping[str, str]
+    at: int
+    head: str = ""
+    host: str = ""
+    secs: int | None = None
+
+    @classmethod
+    def parse(cls, payload: bytes) -> ProofClaim:
+        try:
+            raw = _obj(json.loads(payload))
+            if raw.get("_type") != STATEMENT_TYPE or raw.get("predicateType") != PROOF_PREDICATE_TYPE:
+                raise BadSignature("not a prooft proof/v3 in-toto statement")
+            trees, parents = _parse_git_subjects(raw.get("subject"))
+            pred = _obj(raw.get("predicate"))
+            at = pred.get("at")
+            if len(trees) != 1 or type(at) is not int:
+                raise BadSignature("statement needs exactly one git-tree subject and an integer 'at'")
+            secs = pred.get("secs")
+            if secs is not None and type(secs) is not int:
+                raise BadSignature("predicate 'secs' must be an integer or null")
+            raw_domains = _obj(pred.get("domains"))
+            if not raw_domains:
+                raise BadSignature("predicate 'domains' must be a non-empty mapping")
+            domains = {str(k): check_domain_digest(_str(v)) for k, v in sorted(raw_domains.items())}
+            return cls(
+                tree=trees[0],
+                parents=tuple(parents),
+                scope=check_proof_scope(_str(pred.get("scope"))),
+                surface=_str(pred.get("surface")),
+                cmd=_str(pred.get("cmd")),
+                domains=domains,
+                at=at,
+                head=_str(pred.get("head", "")),
+                host=_str(pred.get("host", "")),
+                secs=secs,
+            )
+        except (ValueError, TypeError) as exc:
+            raise exc if isinstance(exc, BadSignature) else BadSignature(f"malformed proof statement: {exc}") from exc
+
+
+def _parse_git_subjects(raw_subjects: object) -> tuple[list[str], list[str]]:
+    trees: list[str] = []
+    parents: list[str] = []
+    for item in map(_obj, _list(raw_subjects)):
+        kind, _, object_id = _str(item.get("name")).partition(":")
+        if item != _subject(kind, object_id):
+            raise BadSignature(f"subject {object_id!r} does not match its digest")
+        if kind == "git-tree":
+            trees.append(object_id)
+        elif kind == "git-parent":
+            parents.append(object_id)
+    return trees, parents
+
+
+@dataclass(frozen=True)
+class VerifiedEnvelope:
+    """Verified DSSE payload and Fulcio certificate identity before predicate dispatch."""
+
+    payload: bytes
+    identity: Identity
+    signed_at: float
+
+
+@dataclass(frozen=True)
+class SignedProof:
+    """Verified ``https://forge-ci.com/prooft/proof/v3`` Sigstore bundle."""
+
+    claim: ProofClaim
     identity: Identity
     signed_at: float
     payload: bytes
@@ -356,7 +455,7 @@ class LocalCA:
 
     ca_pem: bytes
 
-    def open(self, bundle: bytes) -> Signed:
+    def open_envelope(self, bundle: bytes) -> VerifiedEnvelope:
         from cryptography import x509
         from cryptography.exceptions import InvalidSignature
         from cryptography.hazmat.primitives import hashes
@@ -375,16 +474,18 @@ class LocalCA:
             key.verify(parts.signature, pae(parts.payload_type, parts.payload), ec.ECDSA(hashes.SHA256()))
         except (InvalidSignature, ValueError, TypeError) as exc:
             raise exc if isinstance(exc, BadSignature) else BadSignature(f"signature does not verify: {exc!r}") from exc
-        return Signed(
-            Claim.parse(parts.payload), identity_of(leaf), leaf.not_valid_before_utc.timestamp(), parts.payload
-        )
+        return VerifiedEnvelope(parts.payload, identity_of(leaf), leaf.not_valid_before_utc.timestamp())
+
+    def open(self, bundle: bytes) -> Signed:
+        env = self.open_envelope(bundle)
+        return Signed(Claim.parse(env.payload), env.identity, env.signed_at, env.payload)
 
 
 @dataclass(frozen=True)
 class SigstorePublic:
     """The Sigstore public-good instance (Fulcio + Rekor/TSA), via ``prooft[sign]``. Needs the network."""
 
-    def open(self, bundle: bytes) -> Signed:
+    def open_envelope(self, bundle: bytes) -> VerifiedEnvelope:
         try:
             from sigstore.errors import Error as SigstoreError
             from sigstore.models import Bundle
@@ -401,7 +502,20 @@ class SigstorePublic:
         if payload_type != PAYLOAD_TYPE:
             raise BadSignature(f"payload type {payload_type!r} is not {PAYLOAD_TYPE!r}")
         cert = parsed.signing_certificate
-        return Signed(Claim.parse(payload), identity_of(cert), cert.not_valid_before_utc.timestamp(), payload)
+        return VerifiedEnvelope(payload, identity_of(cert), cert.not_valid_before_utc.timestamp())
+
+    def open(self, bundle: bytes) -> Signed:
+        env = self.open_envelope(bundle)
+        return Signed(Claim.parse(env.payload), env.identity, env.signed_at, env.payload)
+
+
+def open_proof_bundle(trust: TrustRoot, bundle: bytes) -> SignedProof:
+    """Verify a ``https://forge-ci.com/prooft/proof/v3`` bundle against ``trust``."""
+    opener = getattr(trust, "open_envelope", None)
+    if callable(opener):
+        env = cast(VerifiedEnvelope, opener(bundle))
+        return SignedProof(ProofClaim.parse(env.payload), env.identity, env.signed_at, env.payload)
+    raise BadSignature("trust root does not support proof/v3 bundles")
 
 
 @dataclass(frozen=True)

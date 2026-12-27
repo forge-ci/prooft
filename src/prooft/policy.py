@@ -13,6 +13,15 @@ Read from ``ci-attestations.yml`` (the GATE-010 definition file):
       rust/x86_64-unknown-linux-gnu/test: {lane: tests}
     jobs:
       ci.yml:fast: [rust/all/fmt, rust/x86_64-unknown-linux-gnu/test]
+    domains:                                # optional v3 Ci-Proof domain declarations (#5579)
+      rust:
+        include-mandatory: rust-workspace
+    surfaces:                               # optional v3 Ci-Proof command surfaces (#5579)
+      soldr-lint:
+        cmd: [soldr, lint]
+        stage: lint
+        proves-domains: [rust, python, guards]
+        proves-jobs: [ci.yml:lint]
 
 CI must read the policy from the PR *base*, never the head, so a PR cannot
 loosen the rules it is judged by.
@@ -21,6 +30,7 @@ loosen the rules it is judged by.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 import re
 
@@ -41,6 +51,48 @@ _GATE = re.compile(r"^(?P<eco>[a-z]+)/(?P<platform>[A-Za-z0-9_.-]+)/(?P<check>[a
 _JOB = re.compile(r"^[^/:]+:[^:]+$")
 _KEY = re.compile(r"[0-9a-f]{64}")
 _SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+_DOMAIN_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
+_SURFACE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class Stage(Enum):
+    """Execution stage for a lane or v3 command surface."""
+
+    LINT = "lint"
+    TEST = "test"
+
+
+class DomainPreset(Enum):
+    """Built-in fail-closed input classifier presets for ``domains.<id>.include-mandatory``."""
+
+    RUST_WORKSPACE = "rust-workspace"
+    PYTHON_STATIC = "python-static"
+    REPO_ALL = "repo-all"
+    DOCS = "docs"
+    WORKFLOWS = "workflows"
+
+
+_STAGE_BY_WIRE: dict[str, Stage] = {
+    "lint": Stage.LINT,
+    "test": Stage.TEST,
+}
+_PRESET_BY_WIRE: dict[str, DomainPreset] = {
+    "rust-workspace": DomainPreset.RUST_WORKSPACE,
+    "python-static": DomainPreset.PYTHON_STATIC,
+    "repo-all": DomainPreset.REPO_ALL,
+    "docs": DomainPreset.DOCS,
+    "workflows": DomainPreset.WORKFLOWS,
+}
+
+
+def parse_stage(raw: str) -> Stage | None:
+    """Parse a wire stage string at the YAML boundary."""
+    return _STAGE_BY_WIRE.get(raw)
+
+
+def parse_domain_preset(raw: str) -> DomainPreset | None:
+    """Parse an ``include-mandatory`` preset name at the YAML boundary."""
+    return _PRESET_BY_WIRE.get(raw)
 
 
 class PolicyError(ValueError):
@@ -76,6 +128,33 @@ class RemotePolicy:
 
 
 @dataclass(frozen=True)
+class DomainPolicy:
+    """Fail-closed input classification rules for one v3 domain (e.g. ``rust``, ``python``)."""
+
+    name: str
+    include_mandatory: DomainPreset | None = None
+    inputs: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class SurfacePolicy:
+    """One attestable v3 command surface (e.g. ``soldr-lint``, ``py-static``, ``guards``)."""
+
+    name: str
+    cmd: tuple[str, ...]
+    stage: Stage = Stage.LINT
+    proves_domains: tuple[str, ...] = ()
+    proves_jobs: tuple[str, ...] = ()
+    proves_gates: tuple[str, ...] = ()
+    max_age_hours: float = DEFAULT_MAX_AGE_HOURS
+
+    @property
+    def canonical_cmd(self) -> str:
+        return " ".join(self.cmd)
+
+
+@dataclass(frozen=True)
 class Policy:
     gates: dict[str, Gate]
     jobs: dict[str, tuple[str, ...]]
@@ -90,6 +169,10 @@ class Policy:
     stages: dict[str, str] = field(default_factory=dict[str, str])
     #: ``remote:``; None means no remote result can prove anything here.
     remote: RemotePolicy | None = None
+    #: v3 ``domains:`` declarations (domain id -> DomainPolicy).
+    domains: dict[str, DomainPolicy] = field(default_factory=dict[str, DomainPolicy])
+    #: v3 ``surfaces:`` declarations (surface id -> SurfacePolicy).
+    surfaces: dict[str, SurfacePolicy] = field(default_factory=dict[str, SurfacePolicy])
 
     # ── loading ──────────────────────────────────────────────────────────
 
@@ -101,7 +184,7 @@ class Policy:
         return cls.parse(path.read_text(encoding="utf-8"), source=str(path))
 
     @classmethod
-    def parse(cls, text: str, *, source: str = POLICY_FILE) -> Policy:  # noqa: C901
+    def parse(cls, text: str, *, source: str = POLICY_FILE) -> Policy:
         try:
             raw = parse(text)
         except MiniYamlError as exc:
@@ -110,58 +193,25 @@ class Policy:
         if not isinstance(raw, dict):
             raise PolicyError([f"{source}: top level must be a mapping"])
         doc: dict[str, object] = raw  # pyright: ignore[reportUnknownVariableType]
-        unknown = set(doc) - {"version", "mode", "lanes", "gates", "jobs", "remote"}
+        unknown = set(doc) - {"version", "mode", "lanes", "gates", "jobs", "remote", "domains", "surfaces"}
         if unknown:
             problems.append(f"unknown top-level keys: {', '.join(sorted(unknown))}")
         if doc.get("version") != 1:
             problems.append("version must be 1")
 
-        mode = doc.get("mode", "shadow")
-        if mode not in MODES:
-            problems.append(f"mode must be one of {', '.join(MODES)}")
-        mode = str(mode)
+        mode = _mode(doc.get("mode", "shadow"), problems)
         max_age, inputs, runs, stages = _lanes(doc.get("lanes"), problems)
         remote = _remote(doc["remote"], problems) if "remote" in doc else None
-
-        gates: dict[str, Gate] = {}
-        for gate_path, spec in _mapping(doc.get("gates"), "gates", problems).items():
-            error = validate_gate_path(gate_path)
-            if error:
-                problems.append(error)
-                continue
-            spec_map = _mapping(spec, f"gates.{gate_path}", problems)
-            lane = spec_map.get("lane")
-            fidelity = spec_map.get("fidelity", "native")
-            if not isinstance(lane, str) or not lane:
-                problems.append(f"gate {gate_path}: 'lane' is required")
-                continue
-            if fidelity not in FIDELITIES:
-                problems.append(f"gate {gate_path}: fidelity must be one of {', '.join(FIDELITIES)}")
-                continue
-            if fidelity == "emulation" and gate_path.endswith("/test"):
-                problems.append(f"gate {gate_path}: an emulation lane cannot prove a 'test' check (GATE-011)")
-                continue
-            gates[gate_path] = Gate(gate_path, lane, str(fidelity))
-
-        jobs: dict[str, tuple[str, ...]] = {}
-        for job, listed in _mapping(doc.get("jobs"), "jobs", problems).items():
-            if not _JOB.match(job):
-                problems.append(f"job {job!r} must be '<workflow file>:<job id>'")
-                continue
-            if not isinstance(listed, list) or not listed:
-                problems.append(f"job {job}: must list at least one gate")
-                continue
-            names = tuple(str(g) for g in listed)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
-            for name in names:
-                if name not in gates:
-                    problems.append(f"job {job}: gate {name} is not declared under 'gates'")
-            jobs[job] = names
+        gates = _gates(doc.get("gates"), problems)
+        jobs = _jobs(doc.get("jobs"), gates, problems)
+        domains = _domains(doc.get("domains"), problems)
+        surfaces = _surfaces(doc.get("surfaces"), domains, gates, problems)
         for lane in runs:
             if not any(g.lane == lane for g in gates.values()):
                 problems.append(f"lanes.{lane}.run: the lane proves no gate, so running it attests nothing")
         if problems:
             raise PolicyError([f"{source}: {p}" for p in problems])
-        return cls(gates, jobs, max_age, source, mode, inputs, runs, stages, remote)
+        return cls(gates, jobs, max_age, source, mode, inputs, runs, stages, remote, domains, surfaces)
 
     # ── queries ──────────────────────────────────────────────────────────
 
@@ -186,6 +236,21 @@ class Policy:
     def max_age_seconds(self, lane: str) -> float:
         return self.max_age_hours.get(lane, DEFAULT_MAX_AGE_HOURS) * 3600
 
+    def surface_max_age_seconds(self, surface: str) -> float:
+        spec = self.surfaces.get(surface)
+        hours = spec.max_age_hours if spec is not None else DEFAULT_MAX_AGE_HOURS
+        return hours * 3600
+
+    def surface_gates(self, surface: str) -> tuple[str, ...]:
+        """Legacy gates proven by ``surface`` (declared ``proves-gates`` plus gates of ``proves-jobs``)."""
+        spec = self.surfaces.get(surface)
+        if spec is None:
+            return ()
+        resolved: list[str] = list(spec.proves_gates)
+        for job in spec.proves_jobs:
+            resolved.extend(self.jobs.get(job, ()))
+        return tuple(dict.fromkeys(resolved))
+
 
 def validate_gate_path(path: str) -> str | None:
     match = _GATE.match(path)
@@ -196,6 +261,12 @@ def validate_gate_path(path: str) -> str | None:
     return None
 
 
+def _mode(value: object, problems: list[str]) -> str:
+    if value not in MODES:
+        problems.append(f"mode must be one of {', '.join(MODES)}")
+    return str(value)
+
+
 def _mapping(value: object, where: str, problems: list[str]) -> dict[str, object]:
     if value is None:
         return {}
@@ -203,6 +274,165 @@ def _mapping(value: object, where: str, problems: list[str]) -> dict[str, object
         problems.append(f"{where} must be a mapping")
         return {}
     return value  # pyright: ignore[reportUnknownVariableType]
+
+
+def _str_list(value: object, where: str, problems: list[str], *, non_empty: bool = True) -> tuple[str, ...]:
+    if not isinstance(value, list) or (non_empty and not value) or not all(isinstance(x, str) and x for x in value):  # pyright: ignore[reportUnknownVariableType]
+        qualifier = "non-empty " if non_empty else ""
+        problems.append(f"{where} must be a {qualifier}list of non-empty strings")
+        return ()
+    return tuple(str(x) for x in value)  # pyright: ignore[reportUnknownVariableType, reportUnknownArgumentType]
+
+
+def _gates(value: object, problems: list[str]) -> dict[str, Gate]:
+    gates: dict[str, Gate] = {}
+    for gate_path, spec in _mapping(value, "gates", problems).items():
+        error = validate_gate_path(gate_path)
+        if error:
+            problems.append(error)
+            continue
+        spec_map = _mapping(spec, f"gates.{gate_path}", problems)
+        lane = spec_map.get("lane")
+        fidelity = spec_map.get("fidelity", "native")
+        if not isinstance(lane, str) or not lane:
+            problems.append(f"gate {gate_path}: 'lane' is required")
+            continue
+        if fidelity not in FIDELITIES:
+            problems.append(f"gate {gate_path}: fidelity must be one of {', '.join(FIDELITIES)}")
+            continue
+        if fidelity == "emulation" and gate_path.endswith("/test"):
+            problems.append(f"gate {gate_path}: an emulation lane cannot prove a 'test' check (GATE-011)")
+            continue
+        gates[gate_path] = Gate(gate_path, lane, str(fidelity))
+    return gates
+
+
+def _jobs(value: object, gates: dict[str, Gate], problems: list[str]) -> dict[str, tuple[str, ...]]:
+    jobs: dict[str, tuple[str, ...]] = {}
+    for job, listed in _mapping(value, "jobs", problems).items():
+        if not _JOB.match(job):
+            problems.append(f"job {job!r} must be '<workflow file>:<job id>'")
+            continue
+        if not isinstance(listed, list) or not listed:
+            problems.append(f"job {job}: must list at least one gate")
+            continue
+        names = tuple(str(g) for g in listed)  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
+        for name in names:
+            if name not in gates:
+                problems.append(f"job {job}: gate {name} is not declared under 'gates'")
+        jobs[job] = names
+    return jobs
+
+
+def _domains(value: object, problems: list[str]) -> dict[str, DomainPolicy]:
+    domains: dict[str, DomainPolicy] = {}
+    for name, raw_spec in _mapping(value, "domains", problems).items():
+        if not _DOMAIN_ID.fullmatch(name):
+            problems.append(f"domains.{name}: domain id must match [a-z][a-z0-9_-]{{0,31}}")
+            continue
+        spec = _mapping(raw_spec, f"domains.{name}", problems)
+        unknown = set(spec) - {"include-mandatory", "inputs", "exclude"}
+        if unknown:
+            problems.append(f"domains.{name}: unknown keys {', '.join(sorted(unknown))}")
+        preset = _parse_domain_preset_field(name, spec.get("include-mandatory"), problems)
+        inputs = _str_list(spec["inputs"], f"domains.{name}.inputs", problems) if "inputs" in spec else ()
+        exclude = (
+            _str_list(spec["exclude"], f"domains.{name}.exclude", problems, non_empty=False)
+            if "exclude" in spec
+            else ()
+        )
+        if preset is None and not inputs:
+            problems.append(f"domains.{name}: declare 'include-mandatory' or non-empty 'inputs'")
+        domains[name] = DomainPolicy(name=name, include_mandatory=preset, inputs=inputs, exclude=exclude)
+    return domains
+
+
+def _parse_domain_preset_field(name: str, raw: object, problems: list[str]) -> DomainPreset | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, str):
+        problems.append(f"domains.{name}.include-mandatory must be a string")
+        return None
+    preset = parse_domain_preset(raw)
+    if preset is None:
+        valid = ", ".join(sorted(_PRESET_BY_WIRE))
+        problems.append(f"domains.{name}.include-mandatory must be one of {valid}")
+    return preset
+
+
+def _surfaces(
+    value: object,
+    domains: dict[str, DomainPolicy],
+    gates: dict[str, Gate],
+    problems: list[str],
+) -> dict[str, SurfacePolicy]:
+    surfaces: dict[str, SurfacePolicy] = {}
+    for name, raw_spec in _mapping(value, "surfaces", problems).items():
+        if not _SURFACE_ID.fullmatch(name):
+            problems.append(f"surfaces.{name}: invalid surface id")
+            continue
+        spec = _mapping(raw_spec, f"surfaces.{name}", problems)
+        unknown = set(spec) - {"cmd", "stage", "proves-domains", "proves-jobs", "proves-gates", "max-age-hours"}
+        if unknown:
+            problems.append(f"surfaces.{name}: unknown keys {', '.join(sorted(unknown))}")
+        surface = _parse_one_surface(name, spec, domains, gates, problems)
+        if surface is not None:
+            surfaces[name] = surface
+    return surfaces
+
+
+def _parse_one_surface(
+    name: str,
+    spec: dict[str, object],
+    domains: dict[str, DomainPolicy],
+    gates: dict[str, Gate],
+    problems: list[str],
+) -> SurfacePolicy | None:
+    cmd = _str_list(spec.get("cmd"), f"surfaces.{name}.cmd", problems)
+    stage_raw = spec.get("stage", "lint")
+    stage = parse_stage(stage_raw) if isinstance(stage_raw, str) else None
+    if stage is None:
+        problems.append(f"surfaces.{name}.stage must be one of {', '.join(STAGES)}")
+        stage = Stage.LINT
+    proves_domains = _str_list(spec.get("proves-domains"), f"surfaces.{name}.proves-domains", problems)
+    for dom in proves_domains:
+        if domains and dom not in domains:
+            problems.append(f"surfaces.{name}.proves-domains: domain {dom!r} is not declared under 'domains'")
+    proves_jobs = (
+        _str_list(spec["proves-jobs"], f"surfaces.{name}.proves-jobs", problems, non_empty=False)
+        if "proves-jobs" in spec
+        else ()
+    )
+    for job in proves_jobs:
+        if not _JOB.match(job):
+            problems.append(f"surfaces.{name}.proves-jobs: job {job!r} must be '<workflow file>:<job id>'")
+    proves_gates = (
+        _str_list(spec["proves-gates"], f"surfaces.{name}.proves-gates", problems, non_empty=False)
+        if "proves-gates" in spec
+        else ()
+    )
+    for gate in proves_gates:
+        if gate not in gates:
+            problems.append(f"surfaces.{name}.proves-gates: gate {gate!r} is not declared under 'gates'")
+    hours = _positive_hours(
+        spec.get("max-age-hours", DEFAULT_MAX_AGE_HOURS), f"surfaces.{name}.max-age-hours", problems
+    )
+    return SurfacePolicy(
+        name=name,
+        cmd=cmd,
+        stage=stage,
+        proves_domains=proves_domains,
+        proves_jobs=proves_jobs,
+        proves_gates=proves_gates,
+        max_age_hours=hours,
+    )
+
+
+def _positive_hours(raw: object, where: str, problems: list[str]) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, int | float) or raw <= 0:
+        problems.append(f"{where} must be a positive number")
+        return DEFAULT_MAX_AGE_HOURS
+    return float(raw)
 
 
 def _remote(value: object, problems: list[str]) -> RemotePolicy | None:
