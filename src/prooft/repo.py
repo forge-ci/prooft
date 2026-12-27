@@ -22,13 +22,16 @@ import time
 
 from prooft.adapters import soldr as soldr_adapter
 from prooft.attestation import Attestation, JsonValue, Trailers, Via, append
+from prooft.dag import DagResolution, TrustContext, resolve_proofs
+from prooft.domains import compute_all_domain_digests
 from prooft.evidence import RemoteCheck, evidence_dir
 from prooft.git import Commit, Git
 from prooft.keys import lane_key
 from prooft.ledger import DirLedger, Ledger, credit
 from prooft.platforms import host_label, host_triple
 from prooft.policy import POLICY_FILE, Policy, PolicyError
-from prooft.signing import BundleSink, SignedCheck, Signer, statement
+from prooft.proof_v3 import CiProof, append_proofs, sign_ed25519
+from prooft.signing import BundleSink, SignedCheck, Signer, proof_statement, statement
 from prooft.verify import Plan, State, Verdict, decide, verify
 
 #: Paths whose change makes a head untrusted: a PR must not be able to edit
@@ -73,6 +76,10 @@ class Repo:
         """Input key per lane that declares inputs, computed from ``rev``'s files."""
         return {lane: lane_key(self.git, rev, lane, globs) for lane, globs in policy.inputs.items()}
 
+    def domain_digests(self, policy: Policy, rev: str = "HEAD") -> dict[str, str]:
+        """Deterministic 32-hex SHA-256 domain digests for all declared ``policy.domains`` at ``rev``."""
+        return compute_all_domain_digests(self.git, rev, policy)
+
     def verify(
         self,
         rev: str = "HEAD",
@@ -90,8 +97,28 @@ class Repo:
         policy = policy or self.policy()
         remote = self._remote_check(policy, evidence or DirLedger(evidence_dir(self.git)))
         return verify(
-            self.commit(rev), policy, now=now, keys=self.keys(policy, rev), scope=scope, signed=signed, remote=remote
+            self.commit(rev),
+            policy,
+            now=now,
+            keys=self.keys(policy, rev),
+            scope=scope,
+            signed=signed,
+            remote=remote,
+            domain_digests=self.domain_digests(policy, rev),
         )
+
+    def resolve_dag(
+        self,
+        base: str,
+        head: str = "HEAD",
+        *,
+        policy: Policy | None = None,
+        ledger: Ledger | None = None,
+        trust: TrustContext | None = None,
+    ) -> DagResolution:
+        """Run the Git-DAG compositional walker from ``head`` back to ``merge_base(base, head)``."""
+        base_policy = policy or self.policy(base)
+        return resolve_proofs(self, base, head, base_policy, ledger=ledger, trust_ctx=trust)
 
     @staticmethod
     def _remote_check(policy: Policy, ledger: Ledger | None) -> RemoteCheck | None:
@@ -173,6 +200,177 @@ class Repo:
         if not stamps:
             return head.sha
         return self.git.amend_message(append(head.message, stamps))
+
+    def stamp_proof(
+        self,
+        surface: str,
+        *,
+        policy: Policy | None = None,
+        secs: int | None = None,
+        at: int | None = None,
+        scope: str = "",
+        host: str | None = None,
+        emit_compat: bool = False,
+        signer: Signer | None = None,
+        bundles: BundleSink | None = None,
+        ed25519_private_key: bytes | None = None,
+    ) -> str:
+        """Stamp HEAD with a compact ``Ci-Proof:`` v3 trailer (and optional legacy ``--emit-compat`` trailers)."""
+        policy = policy or self.policy()
+        spec = policy.surfaces.get(surface)
+        if spec is None:
+            raise ValueError(f"surface {surface!r} is not declared in {policy.source}")
+        head = self.commit()
+        when = int(time.time()) if at is None else at
+        host_val = host_label() if host is None else host
+        all_digests = self.domain_digests(policy, head.sha)
+        domains = {dom: all_digests[dom] for dom in spec.proves_domains if dom in all_digests}
+        if len(domains) != len(spec.proves_domains):
+            missing = [d for d in spec.proves_domains if d not in domains]
+            raise ValueError(f"surface {surface!r} references undeclared domain(s): {', '.join(missing)}")
+        proof = self._build_proof_v3(
+            head=head,
+            surface=surface,
+            cmd=spec.canonical_cmd,
+            domains=domains,
+            scope=scope,
+            host=host_val,
+            secs=secs,
+            at=when,
+            signer=signer,
+            bundles=bundles,
+            ed25519_private_key=ed25519_private_key,
+        )
+        message = append_proofs(head.message, [proof])
+        if emit_compat:
+            compat_gates = policy.surface_gates(surface)
+            compat_stamps = [
+                Attestation.new(
+                    gate_path,
+                    tree=head.tree,
+                    parents=head.parents,
+                    lane=policy.gates[gate_path].lane,
+                    key=self._gate_input_key(policy, gate_path, head.sha),
+                    secs=secs,
+                    at=when,
+                    host=host_val,
+                    scope=scope if "/" not in scope else "",
+                )
+                for gate_path in compat_gates
+                if gate_path in policy.gates
+            ]
+            if compat_stamps:
+                message = append(message, compat_stamps)
+        return self.git.amend_message(message)
+
+    def _gate_input_key(self, policy: Policy, gate_path: str, rev: str) -> str:
+        lane = policy.gates[gate_path].lane
+        globs = policy.inputs.get(lane)
+        return lane_key(self.git, rev, lane, globs) if globs else ""
+
+    @staticmethod
+    def _build_proof_v3(
+        *,
+        head: Commit,
+        surface: str,
+        cmd: str,
+        domains: Mapping[str, str],
+        scope: str,
+        host: str,
+        secs: int | None,
+        at: int,
+        signer: Signer | None,
+        bundles: BundleSink | None,
+        ed25519_private_key: bytes | None,
+    ) -> CiProof:
+        if signer is not None:
+            if not scope or bundles is None:
+                raise ValueError("OIDC signing a Ci-Proof needs a non-empty scope and a bundle ledger")
+            predicate: dict[str, JsonValue] = {
+                "v": 3,
+                "scope": scope,
+                "head": head.sha,
+                "surface": surface,
+                "cmd": cmd,
+                "domains": {k: domains[k] for k in sorted(domains)},
+                "host": host,
+                "secs": secs,
+                "at": at,
+            }
+            bundle = signer.sign(proof_statement(tree=head.tree, parents=head.parents, predicate=predicate))
+            sig = bundles.record_bundle(bundle)
+            return CiProof.new_oidc(
+                surface=surface,
+                cmd=cmd,
+                domains=domains,
+                tree=head.tree,
+                parents=head.parents,
+                bundle_sha256=sig,
+                scope=scope,
+                host=host,
+                secs=secs,
+                at=at,
+            )
+        if ed25519_private_key is not None:
+            return sign_ed25519(
+                surface=surface,
+                cmd=cmd,
+                domains=domains,
+                tree=head.tree,
+                parents=head.parents,
+                private_key_bytes=ed25519_private_key,
+                scope=scope,
+                host=host,
+                secs=secs,
+                at=at,
+            )
+        return CiProof.new_stamp(
+            surface=surface,
+            cmd=cmd,
+            domains=domains,
+            tree=head.tree,
+            parents=head.parents,
+            scope=scope,
+            host=host,
+            secs=secs,
+            at=at,
+        )
+
+    def run_surface(
+        self,
+        surface: str,
+        command: Sequence[str],
+        *,
+        policy: Policy | None = None,
+        scope: str = "",
+        emit_compat: bool = False,
+        signer: Signer | None = None,
+        bundles: BundleSink | None = None,
+    ) -> str:
+        """Run ``command`` on a clean HEAD; on success stamp HEAD with a compact ``Ci-Proof:`` v3 trailer."""
+        active_policy = policy or self.policy()
+        if surface not in active_policy.surfaces:
+            raise ValueError(f"surface {surface!r} is not declared in {active_policy.source}")
+        if not self.git.is_clean():
+            raise RuntimeError("working tree is dirty: commit first, prooft attests commits")
+        before = self.commit()
+        started = time.monotonic()
+        code = subprocess.run(list(command), cwd=self.root, check=False).returncode
+        secs = int(time.monotonic() - started)
+        if code != 0:
+            raise LaneFailed(surface, code)
+        after = self.commit()
+        if not same_content(before, after) or not self.git.is_clean():
+            raise RuntimeError(f"surface {surface!r} changed HEAD or tracked files; nothing was attested")
+        return self.stamp_proof(
+            surface,
+            policy=active_policy,
+            secs=secs,
+            scope=scope,
+            emit_compat=emit_compat,
+            signer=signer,
+            bundles=bundles,
+        )
 
     def soldr(
         self, command: Sequence[str] = ("soldr", "lint", "rust", "--check"), *, host: str | None = None
@@ -275,7 +473,15 @@ class Repo:
         trusted, why = self.trust(base, head, title=title, fork=fork)
         keys = {**self.keys(policy, head), **(keys or {})}
         remote = self._remote_check(policy, ledger)
-        verdict = verify(self.commit(head), policy, now=now, keys=keys, scope=scope, remote=remote)
+        verdict = verify(
+            self.commit(head),
+            policy,
+            now=now,
+            keys=keys,
+            scope=scope,
+            remote=remote,
+            domain_digests=self.domain_digests(policy, head),
+        )
         verdict = self._credit(verdict, policy, keys, ledger, now, scope=scope)
         return decide(policy, verdict, trusted=trusted, untrusted_reason=why)
 

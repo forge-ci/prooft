@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -97,3 +98,63 @@ class Git:
         """The checked-out branch, or None when HEAD is detached."""
         name = self.run("rev-parse", "--abbrev-ref", "HEAD").strip()
         return None if name == "HEAD" else name
+
+    def merge_base(self, a: str, b: str) -> str | None:
+        """The merge-base commit SHA of ``a`` and ``b``, or None if unrelated."""
+        try:
+            sha = self.run("merge-base", a, b).strip()
+        except GitError:
+            return None
+        return sha or None
+
+    def is_ancestor(self, ancestor: str, descendant: str) -> bool:
+        """True iff ``ancestor`` is an ancestor of (or equal to) ``descendant``."""
+        proc = subprocess.run(
+            ["git", "-C", str(self.root), "merge-base", "--is-ancestor", ancestor, descendant],
+            capture_output=True,
+            check=False,
+        )
+        return proc.returncode == 0
+
+    def diff_names(self, a: str, b: str) -> tuple[str, ...]:
+        """Repo-relative POSIX paths changed between trees ``a`` and ``b`` (no renames)."""
+        raw = self.run("diff", "--name-only", "--no-renames", "-z", a, b)
+        return tuple(path for path in raw.split("\0") if path)
+
+    def cat_blobs(self, shas: Sequence[str]) -> dict[str, bytes]:
+        """Read multiple blob objects in one ``git cat-file --batch`` invocation."""
+        unique = list(dict.fromkeys(shas))
+        if not unique:
+            return {}
+        proc = subprocess.run(
+            ["git", "-C", str(self.root), "cat-file", "--batch"],
+            input=("\n".join(unique) + "\n").encode("ascii"),
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            raise GitError(f"git cat-file --batch: {proc.stderr.decode('utf-8', errors='replace').strip()}")
+        return _parse_cat_file_batch(proc.stdout)
+
+
+def _parse_cat_file_batch(raw: bytes) -> dict[str, bytes]:
+    out: dict[str, bytes] = {}
+    pos = 0
+    total = len(raw)
+    while pos < total:
+        nl = raw.find(b"\n", pos)
+        if nl < 0:
+            break
+        header = raw[pos:nl].decode("ascii", errors="replace").split()
+        pos = nl + 1
+        if len(header) >= 2 and header[1] == "missing":
+            continue
+        if len(header) != 3:
+            raise GitError(f"unexpected git cat-file --batch header: {header!r}")
+        sha, obj_type, size_text = header
+        size = int(size_text)
+        body = raw[pos : pos + size]
+        pos += size + 1  # trailing newline
+        if obj_type == "blob":
+            out[sha] = body
+    return out

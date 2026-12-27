@@ -47,8 +47,9 @@ import time
 from prooft.attestation import Attestation, Trailers
 from prooft.evidence import RemoteCheck, RemoteRecord, RemoteRefused, records, unreadable
 from prooft.git import Commit
-from prooft.policy import Gate, Policy
-from prooft.signing import BadSignature, SignedCheck, bundle_digest
+from prooft.policy import Gate, Policy, SurfacePolicy
+from prooft.proof_v3 import CiProof, Ed25519Auth, OidcAuth, ProofTrailers, StampAuth, verify_ed25519
+from prooft.signing import BadSignature, SignedCheck, bundle_digest, open_proof_bundle
 
 CLOCK_SKEW_SECONDS = 60.0
 
@@ -211,6 +212,146 @@ def _judge_remote(
     return GateStatus(record.gate, State.VALID, "signed remote worker result (same tree)")
 
 
+def _judge_proof_v3(
+    proof: CiProof,
+    surface: SurfacePolicy | None,
+    commit: Commit,
+    policy: Policy,
+    *,
+    now: float | None,
+    domain_digests: Mapping[str, str],
+    scope: str,
+    signed: SignedCheck | None,
+) -> tuple[State, str]:
+    if surface is None:
+        return State.UNDECLARED, f"surface {proof.surface!r} is not declared in policy"
+    if proof.cmd != surface.canonical_cmd:
+        return State.LANE_MISMATCH, f"cmd {proof.cmd!r} does not match surface cmd {surface.canonical_cmd!r}"
+    auth_state, auth_detail, effective_at = _judge_proof_v3_auth(proof, commit, policy, scope=scope, signed=signed)
+    if auth_state is not State.VALID:
+        return auth_state, auth_detail
+    if scope and not proof.scope:
+        return State.UNSCOPED, f"Ci-Proof has no scope, policy requires {scope!r}"
+    if scope and proof.scope != scope:
+        return State.SCOPE_MISMATCH, f"proved in scope {proof.scope!r}, policy requires {scope!r}"
+    same_domains = bool(domain_digests) and all(
+        proof.domains.get(dom) == domain_digests.get(dom) for dom in surface.proves_domains
+    )
+    if proof.tree != commit.tree and not same_domains:
+        return State.WRONG_TREE, f"proves tree {proof.tree[:12]}, commit has {commit.tree[:12]}"
+    if proof.parents != commit.parents and not same_domains:
+        return State.WRONG_PARENTS, "proved on other parents (rebased or cherry-picked)"
+    if domain_digests and proof.tree == commit.tree and not same_domains:
+        return State.BAD_STAMP, "Ci-Proof domain digests do not match commit tree"
+    if now is not None and not fresh(effective_at, now, policy.surface_max_age_seconds(proof.surface)):
+        return State.STALE, "expired, or timestamped in the future"
+    return State.VALID, auth_detail
+
+
+def _judge_proof_v3_auth(
+    proof: CiProof,
+    commit: Commit,
+    policy: Policy,
+    *,
+    scope: str,
+    signed: SignedCheck | None,
+) -> tuple[State, str, float]:
+    auth = proof.auth
+    if isinstance(auth, StampAuth):
+        if not proof.intact:
+            return State.BAD_STAMP, "Ci-Proof stamp does not match the record", 0.0
+        if signed is not None:
+            return State.UNSIGNED, "stamp Ci-Proof carries no OIDC signature", 0.0
+        return State.VALID, f"Ci-Proof {proof.surface} (stamp) on {proof.host or 'unknown host'}", float(proof.at)
+    if isinstance(auth, Ed25519Auth):
+        if signed is not None:
+            return State.UNSIGNED, "ed25519 Ci-Proof is not an OIDC signed bundle", 0.0
+        keys = policy.remote.worker_keys if policy.remote is not None else ()
+        if not verify_ed25519(proof, keys):
+            return State.BAD_SIGNATURE, "Ci-Proof Ed25519 signature did not verify against base worker-keys", 0.0
+        return State.VALID, f"Ci-Proof {proof.surface} (ed25519:{auth.kid})", float(proof.at)
+    return _judge_proof_v3_oidc(proof, auth, commit, scope=scope, signed=signed)
+
+
+def _judge_proof_v3_oidc(
+    proof: CiProof,
+    auth: OidcAuth,
+    commit: Commit,
+    *,
+    scope: str,
+    signed: SignedCheck | None,
+) -> tuple[State, str, float]:
+    if signed is None:
+        return State.UNSIGNED, "OIDC Ci-Proof requires --require-signed / SignedCheck to verify bundle", 0.0
+    bundle = signed.bundles.bundle(auth.bundle)
+    if bundle is None:
+        return State.UNSIGNED, f"OIDC bundle {auth.bundle[:12]} is not in the ledger", 0.0
+    if bundle_digest(bundle) != auth.bundle:
+        return State.BAD_SIGNATURE, "ledger bundle does not hash to Ci-Proof auth.bundle", 0.0
+    try:
+        opened = open_proof_bundle(signed.trust, bundle)
+    except BadSignature as exc:
+        return State.BAD_SIGNATURE, str(exc), 0.0
+    refusal = signed.owners.refusal(opened.identity, opened.claim.scope)
+    if refusal:
+        return State.SCOPE_NOT_OWNED, refusal, 0.0
+    if (
+        opened.claim.tree != commit.tree
+        or opened.claim.surface != proof.surface
+        or opened.claim.cmd != proof.cmd
+        or dict(opened.claim.domains) != dict(proof.domains)
+    ):
+        return State.SUBJECT_MISMATCH, "signed OIDC proof/v3 statement does not match commit or trailer", 0.0
+    if scope and opened.claim.scope != scope:
+        return State.SCOPE_MISMATCH, f"signed in scope {opened.claim.scope!r}, required {scope!r}", 0.0
+    who = opened.identity
+    return (
+        State.VALID,
+        f"Ci-Proof {proof.surface} signed by owner {who.repository_owner_id} via {who.job_workflow_ref}",
+        opened.signed_at,
+    )
+
+
+def _apply_proofs_v3(
+    proofs: tuple[CiProof, ...],
+    commit: Commit,
+    policy: Policy,
+    *,
+    seen: set[str],
+    statuses: list[GateStatus],
+    now: float | None,
+    domain_digests: Mapping[str, str],
+    scope: str,
+    signed: SignedCheck | None,
+) -> None:
+    seen_surfaces: set[str] = set()
+    for proof in proofs:
+        if proof.surface in seen_surfaces:
+            statuses.append(GateStatus(f"surface:{proof.surface}", State.DUPLICATE, "Ci-Proof surface repeated"))
+            continue
+        seen_surfaces.add(proof.surface)
+        surface = policy.surfaces.get(proof.surface)
+        state, detail = _judge_proof_v3(
+            proof,
+            surface,
+            commit,
+            policy,
+            now=now,
+            domain_digests=domain_digests,
+            scope=scope,
+            signed=signed,
+        )
+        mapped_gates = policy.surface_gates(proof.surface)
+        if not mapped_gates:
+            if state is not State.VALID:
+                statuses.append(GateStatus(f"surface:{proof.surface}", state, detail))
+            continue
+        for gate in mapped_gates:
+            if gate not in seen or state is not State.VALID:
+                seen.add(gate)
+                statuses.append(GateStatus(gate, state, detail))
+
+
 def verify(
     commit: Commit,
     policy: Policy,
@@ -221,8 +362,11 @@ def verify(
     scope: str = "",
     signed: SignedCheck | None = None,
     remote: RemoteCheck | None = None,
+    domain_digests: Mapping[str, str] | None = None,
 ) -> Verdict:
-    """Judge ``commit``'s trailers. ``scope`` (when set) is the scope every proof must carry.
+    """Judge ``commit``'s trailers (dual-reading legacy ``Ci-Attestation:`` and ``Ci-Proof:`` v3).
+
+    ``scope`` (when set) is the scope every proof must carry.
     ``signed`` requires every proof to be a verified signed v3 record for ``scope``.
     ``keys`` maps lane -> input key *computed at this commit*;
     an attestation whose key matches is valid even on another tree (rule 4/5 relaxation).
@@ -233,6 +377,7 @@ def verify(
     current = (time.time() if now is None else now) if check_age else None
     lane_keys: Mapping[str, str] = keys or {}
     trailers = Trailers.parse(commit.message)
+    proof_trailers = ProofTrailers.parse(commit.message)
     seen: set[str] = set()
     statuses: list[GateStatus] = []
     for att in trailers.attestations:
@@ -246,6 +391,17 @@ def verify(
             statuses.append(
                 _judge(att, declared, commit, policy, now=current, keys=lane_keys, scope=scope, signed=signed)
             )
+    _apply_proofs_v3(
+        proof_trailers.proofs,
+        commit,
+        policy,
+        seen=seen,
+        statuses=statuses,
+        now=current,
+        domain_digests=domain_digests or {},
+        scope=scope,
+        signed=signed,
+    )
     remote_seen: set[str] = set()
     for record in records(commit.message):
         repeated = record.gate in remote_seen
@@ -258,7 +414,8 @@ def verify(
             seen.add(record.gate)
             statuses.append(_judge_remote(record, commit, policy, remote=None if scope else remote, now=current))
     statuses.extend(GateStatus(g, State.MISSING, "not attested: CI runs it") for g in policy.gates if g not in seen)
-    return Verdict(commit.sha, tuple(statuses), (*trailers.malformed, *unreadable(commit.message)))
+    malformed = (*trailers.malformed, *proof_trailers.malformed, *unreadable(commit.message))
+    return Verdict(commit.sha, tuple(statuses), malformed)
 
 
 @dataclass(frozen=True)
