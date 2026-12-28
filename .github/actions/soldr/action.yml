@@ -1,0 +1,10 @@
+name: Set up soldr
+description: Provision soldr for unified `soldr lint` execution (GEN-039 / CACHE-009).
+
+runs:
+  using: composite
+  steps:
+    - name: Set up soldr
+      uses: forge-ci/setup-soldr@v0
+      with:
+        save-cache: "false"

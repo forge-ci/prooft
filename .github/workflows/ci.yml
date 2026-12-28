@@ -71,12 +71,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Set up soldr
+        uses: ./.github/actions/soldr
+
       - name: Set up uv
         uses: astral-sh/setup-uv@c18668ad3cf93ea998bef934396af7bb5c839dc7 # v10.2.0
         with:
           save-cache: false
 
-      - name: fmt, lint, types
+      - name: fmt, lint, types (soldr lint)
         run: python3 ci.py fmt lint types
 
   test-linux-x64:

@@ -138,7 +138,7 @@ class DirLedger:
         except (OSError, ValueError):
             return None
         at = raw.get("at")
-        if raw.get("lane") != lane or raw.get("key") != key or not isinstance(at, (int, float)):
+        if raw.get("lane") != lane or raw.get("key") != key or not isinstance(at, int | float):
             return None
         if raw.get("scope", "") != scope:
             return None

@@ -72,7 +72,9 @@ def _list(value: object) -> list[object]:
 def _check_signature(key: str, message: bytes, signature: str) -> bool:
     try:
         from cryptography.exceptions import InvalidSignature  # noqa: PLC0415  (optional extra)
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey  # noqa: PLC0415  (optional extra)
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import (  # noqa: PLC0415  (optional extra)
+            Ed25519PublicKey,
+        )
     except ImportError as exc:
         raise RemoteRefused("checking a remote result needs cryptography: install prooft[remote]") from exc
     try:
