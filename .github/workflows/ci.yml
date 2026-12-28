@@ -175,7 +175,7 @@ jobs:
       - name: Checkout ci-lint (pinned -- ci.toml `linter`)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: zackees/ci.yml
+          repository: forge-ci/ci.yml
           ref: 24362f3e60248ebe72ffd261e5585640228cbc5d
           path: .ci-lint
           persist-credentials: false
