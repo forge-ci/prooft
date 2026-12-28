@@ -9,16 +9,16 @@ lanes:
     run: [python, ci.py, fmt, lint, types]
     max-age-hours: 24
     # ruff format also checks Markdown code blocks, so *.md is a lint input
-    inputs: ["src/**", "tests/**", "ci/**", ci.py, pyproject.toml, uv.lock, "**/*.md"]
+    inputs: ["src/**", "tests/**", "ci/**", ci.py, pyproject.toml, uv.lock, ".pyrighter/baseline.json", "**/*.md"]
   tests:
     run: [python, ci.py, test]
     max-age-hours: 24
     inputs: ["src/**", "tests/**", "ci/**", ci.py, pyproject.toml, uv.lock]
 gates:
-  python/all/basedpyright: {lane: py-static}
+  python/all/pyrighter: {lane: py-static}
   python/all/ruff-check: {lane: py-static}
   python/all/ruff-format: {lane: py-static}
   python/linux-x64/test: {lane: tests}
 jobs:
-  ci.yml:fast: [python/all/basedpyright, python/all/ruff-check, python/all/ruff-format]
+  ci.yml:fast: [python/all/pyrighter, python/all/ruff-check, python/all/ruff-format]
   ci.yml:test-linux-x64: [python/linux-x64/test]

@@ -24,6 +24,7 @@ def load(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, ROOT / "ci" / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
 
@@ -105,7 +106,7 @@ def test_verify_merge_group_without_a_pr_skips_nothing(hub: FakeGitHub, tmp_path
 
 def test_python_lint_gates_follow_gate_020() -> None:
     # GATE-020: the three Python lint gates, on lane py-static, run by the lint job and signed on main.
-    checks = [f"python/all/{check}" for check in ("basedpyright", "ruff-check", "ruff-format")]
+    checks = [f"python/all/{check}" for check in ("pyrighter", "ruff-check", "ruff-format")]
     policy = Policy.parse((ROOT / "ci-attestations.yml").read_text(encoding="utf-8"))
     assert sorted(path for path, gate in policy.gates.items() if gate.lane == "py-static") == checks
     assert sorted(policy.jobs["ci.yml:fast"]) == checks

@@ -4,7 +4,7 @@
     ./ci.py --list              show gates
     ./ci.py fmt                 soldr lint python --check (ruff format)
     ./ci.py lint                soldr lint python --check (ruff check)
-    ./ci.py types               soldr lint python --check (basedpyright)
+    ./ci.py types               pyrighter (--baselinemode lock)
     ./ci.py test [pytest args]  pytest
     ./ci.py fix                 soldr lint python --fix
     ./ci.py precheck            ci-lint precheck at ci.toml's linter pin
@@ -34,7 +34,7 @@ from prooft._env import EnvKey  # noqa: E402
 UV = ["uv", "run", "--frozen"]
 LINTER_REPO = "https://github.com/forge-ci/ci.yml"
 FP_CACHE_FILE = ROOT / ".cache" / "soldr-lint-fp.json"
-FP_EXTENSIONS = ("py", "pyi", "toml", "md")
+FP_EXTENSIONS = ("py", "pyi", "toml", "md", "json")
 FP_EXCLUDES = (".cache", ".git", ".venv", ".ci-lint", "dist", "__pycache__", ".pytest_cache", ".ruff_cache")
 
 
@@ -76,7 +76,21 @@ def _run_soldr_python_lint(*, use_cache: bool) -> int:
 
     rc = _ensure_venv()
     if rc == 0:
-        rc = sh(["soldr", "lint", "python", "--check"], timeout=120)
+        rc = sh(
+            [
+                "soldr",
+                "lint",
+                "python",
+                "--check",
+                "--only",
+                "python: ruff format",
+                "--only",
+                "python: ruff check",
+            ],
+            timeout=120,
+        )
+    if rc == 0:
+        rc = gate_types([])
     if zccache is not None:
         _fp_mark(zccache, rc == 0)
     return rc
@@ -91,7 +105,8 @@ def gate_lint(_: list[str]) -> int:
 
 
 def gate_types(_: list[str]) -> int:
-    return _ensure_venv() or sh(["soldr", "lint", "python", "--check", "--only", "python: basedpyright"], timeout=120)
+    cmd = [*UV, "pyrighter", "--baselinemode", "lock", "--threads"]  # ci-lint: allow GEN-039 soldr#5777
+    return _ensure_venv() or sh(cmd, timeout=120)
 
 
 def gate_test(extra: list[str]) -> int:

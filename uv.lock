@@ -16,18 +16,6 @@ wheels = [
 ]
 
 [[package]]
-name = "basedpyright"
-version = "1.40.2"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "nodejs-wheel-binaries" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/3a/36/1cf637b15704e4c1f09f8bcc48ab3bfaff089e7466565bd34d8d1dcc03e9/basedpyright-1.40.2.tar.gz", hash = "sha256:d4db36d095230379acc66c7e5fba7e4b50ca902f6e803d696782dd031cb8d7d7", size = 25559682, upload-time = "2026-10-04T11:28:30.415Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/de/53/0031b22e118264a57a3b64dfc0c8f0659b81af5bccd419ac62933013c601/basedpyright-1.40.2-py3-none-any.whl", hash = "sha256:3a53aeb93a86675ded0e12bc27bd8476c1742356de07ad8cab67bff18110c690", size = 13694487, upload-time = "2026-10-04T11:28:26.271Z" },
-]
-
-[[package]]
 name = "certifi"
 version = "2026.11.20"
 source = { registry = "https://pypi.org/simple" }
@@ -582,8 +570,8 @@ sign = [
 
 [package.dev-dependencies]
 dev = [
-    { name = "basedpyright" },
     { name = "cryptography" },
+    { name = "pyrighter" },
     { name = "pytest" },
     { name = "pytest-xdist" },
     { name = "ruff" },
@@ -600,8 +588,8 @@ provides-extras = ["sign", "remote"]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "basedpyright", specifier = ">=1.31" },
     { name = "cryptography", specifier = ">=42" },
+    { name = "pyrighter", url = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "ruff", specifier = ">=0.14" },
@@ -822,6 +810,20 @@ sdist = { url = "https://files.pythonhosted.org/packages/43/ea/5194e52748b0da83d
 wheels = [
     { url = "https://files.pythonhosted.org/packages/50/ca/44de4e75f8aadc457f0634be3b542815078ded46dca30efb960edeecad6e/pyjwt-2.15.1-py3-none-any.whl", hash = "sha256:42d59d631f7768a1028a64c7ff581a9bf7519804daf91fc5b6c56e30eec5e193", size = 33860, upload-time = "2026-09-28T18:40:41.429Z" },
 ]
+
+[[package]]
+name = "pyrighter"
+version = "0.3.0"
+source = { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl" }
+dependencies = [
+    { name = "nodejs-wheel-binaries" },
+]
+wheels = [
+    { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl", hash = "sha256:8cde38262837f45e35e9af9e5ab7dde501341b698aad6bd39c1b9df1f37b4a7f" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "nodejs-wheel-binaries", specifier = ">=20.13.1" }]
 
 [[package]]
 name = "pytest"

@@ -379,7 +379,7 @@ fork, title tag, policy edit, forged pass, queue credit and queue rerun.
 ```console
 ./install      # uv sync + dev tools
 ./test         # pytest
-./lint         # ruff format --check (black style), ruff check (isort, ...), basedpyright
+./lint         # ruff format --check (black style), ruff check (isort, ...), pyrighter
 ./lint --fix
 ```
 
