@@ -17,7 +17,6 @@ Lanes (see ci-attestations.yml): ``py-static`` = fmt + lint + types, ``tests`` =
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-import os
 from pathlib import Path
 import re
 import shutil
@@ -25,6 +24,13 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent
+_SRC = str(ROOT / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+
+from prooft import _env  # noqa: E402
+from prooft._env import EnvKey  # noqa: E402
+
 UV = ["uv", "run", "--frozen"]
 LINTER_REPO = "https://github.com/forge-ci/ci.yml"
 FP_CACHE_FILE = ROOT / ".cache" / "soldr-lint-fp.json"
@@ -59,7 +65,7 @@ def _ensure_venv() -> int:
 
 
 def _run_soldr_python_lint(*, use_cache: bool) -> int:
-    zccache = shutil.which("zccache") if use_cache and not os.environ.get("CI") else None
+    zccache = shutil.which("zccache") if use_cache and not _env.flag(EnvKey.CI) else None
     if zccache is not None:
         fp_rc = _fp_check(zccache)
         if fp_rc == 1:
@@ -116,7 +122,7 @@ def _linter_checkout() -> Path:
 
 def gate_precheck(_: list[str]) -> int:
     checkout = _linter_checkout()
-    env = {**os.environ, "PYTHONPATH": str(checkout)}
+    env = _env.child_env({EnvKey.PYTHONPATH: str(checkout)})
     cmd = [
         "uv",
         "run",

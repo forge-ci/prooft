@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import subprocess
 import tempfile
+
+from prooft._env import EnvKey, child_env
 
 
 class GitError(RuntimeError):
@@ -78,7 +79,7 @@ class Git:
         runner's lint record is keyed on it, and a build check compares it.
         """
         with tempfile.TemporaryDirectory(prefix="prooft-index-") as tmp:
-            env = {**os.environ, "GIT_INDEX_FILE": os.path.join(tmp, "index")}
+            env = child_env({EnvKey.GIT_INDEX_FILE: str(Path(tmp) / "index")})
             if self._has_head():
                 self.run("read-tree", "HEAD", env=env)
             self.run("add", "-A", env=env)

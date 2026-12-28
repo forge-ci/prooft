@@ -29,10 +29,12 @@ loosen the rules it is judged by.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 import re
+from typing import cast
 
 from prooft.miniyaml import MiniYamlError, parse
 
@@ -53,6 +55,13 @@ _KEY = re.compile(r"[0-9a-f]{64}")
 _SLUG = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _DOMAIN_ID = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _SURFACE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+class PolicyMode(Enum):
+    """Enforcement mode for the pre-push hook."""
+
+    SHADOW = "shadow"
+    ENFORCE = "enforce"
 
 
 class Stage(Enum):
@@ -160,7 +169,7 @@ class Policy:
     jobs: dict[str, tuple[str, ...]]
     max_age_hours: dict[str, float] = field(default_factory=dict[str, float])
     source: str = POLICY_FILE
-    mode: str = "shadow"
+    mode: PolicyMode = PolicyMode.SHADOW
     #: lane -> input globs. A lane with inputs gets an input key (see keys.py).
     inputs: dict[str, tuple[str, ...]] = field(default_factory=dict[str, tuple[str, ...]])
     #: lane -> the argv the runner executes (``SOLDR_RUN`` for ``run: soldr``), in declaration order.
@@ -192,7 +201,7 @@ class Policy:
         problems: list[str] = []
         if not isinstance(raw, dict):
             raise PolicyError([f"{source}: top level must be a mapping"])
-        doc: dict[str, object] = raw  # pyright: ignore[reportUnknownVariableType]
+        doc = _str_dict(cast(dict[object, object], raw))
         unknown = set(doc) - {"version", "mode", "lanes", "gates", "jobs", "remote", "domains", "surfaces"}
         if unknown:
             problems.append(f"unknown top-level keys: {', '.join(sorted(unknown))}")
@@ -261,19 +270,26 @@ def validate_gate_path(path: str) -> str | None:
     return None
 
 
-def _mode(value: object, problems: list[str]) -> str:
-    if value not in MODES:
-        problems.append(f"mode must be one of {', '.join(MODES)}")
-    return str(value)
+def _mode(value: object, problems: list[str]) -> PolicyMode:
+    if isinstance(value, str):
+        for member in PolicyMode:
+            if member.value == value:
+                return member
+    problems.append(f"mode must be one of {', '.join(MODES)}")
+    return PolicyMode.SHADOW
 
 
-def _mapping(value: object, where: str, problems: list[str]) -> dict[str, object]:
+def _str_dict(raw: dict[object, object]) -> dict[str, object]:  # dictly: edge
+    return {str(k): v for k, v in raw.items()}
+
+
+def _mapping(value: object, where: str, problems: list[str]) -> dict[str, object]:  # dictly: edge
     if value is None:
         return {}
     if not isinstance(value, dict):
         problems.append(f"{where} must be a mapping")
         return {}
-    return value  # pyright: ignore[reportUnknownVariableType]
+    return _str_dict(cast(dict[object, object], value))
 
 
 def _str_list(value: object, where: str, problems: list[str], *, non_empty: bool = True) -> tuple[str, ...]:
@@ -383,7 +399,7 @@ def _surfaces(
 
 def _parse_one_surface(
     name: str,
-    spec: dict[str, object],
+    spec: Mapping[str, object],  # dictly: edge
     domains: dict[str, DomainPolicy],
     gates: dict[str, Gate],
     problems: list[str],

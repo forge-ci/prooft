@@ -18,7 +18,6 @@ fetched only as data.
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -26,6 +25,13 @@ import sys
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
+_SRC = str(ROOT / "src")
+if _SRC not in sys.path:
+    sys.path.insert(0, _SRC)
+
+from prooft import _env  # noqa: E402
+from prooft._env import EnvKey  # noqa: E402
+
 JOBS = ("fast", "test-linux-x64")
 QUEUE_PR = re.compile(r"/pr-(?P<number>\d+)-[0-9a-f]{40}$")
 
@@ -33,7 +39,7 @@ QUEUE_PR = re.compile(r"/pr-(?P<number>\d+)-[0-9a-f]{40}$")
 def write_outputs(values: dict[str, str]) -> None:
     lines = "".join(f"{k}={v}\n" for k, v in values.items())
     print(lines, end="")
-    out = os.environ.get("GITHUB_OUTPUT")
+    out = _env.get_str(EnvKey.GITHUB_OUTPUT)
     if out:
         with open(out, "a", encoding="utf-8") as handle:
             handle.write(lines)
@@ -74,21 +80,21 @@ def fetch(*shas: str) -> bool:
 
 
 def pull_request(base: str, head: str) -> int:
-    if os.environ.get("FORK") == "true":
+    if _env.flag(EnvKey.FORK):
         return run_all("fork PRs always run remotely")
     if not fetch(head):
         return run_all(f"could not fetch head {head[:12]}")
-    title = os.environ.get("PR_TITLE", "")
+    title = _env.get_str_or(EnvKey.PR_TITLE)
     code = prooft("plan", "--base", base, "--head", head, "--title", title, "--github-output")
     return 0 if code == 0 else run_all(f"verifier exited {code}")
 
 
 def merge_group(base: str, queue_head: str) -> int:
-    number = queue_pr_number(os.environ.get("QUEUE_REF", ""))
+    number = queue_pr_number(_env.get_str_or(EnvKey.QUEUE_REF))
     if number is None:
         return run_all("queue ref does not name a single PR")
     try:
-        pr_head = pr_head_sha(os.environ["REPOSITORY"], number, os.environ["GITHUB_TOKEN"])
+        pr_head = pr_head_sha(_env.require(EnvKey.REPOSITORY), number, _env.require(EnvKey.GITHUB_TOKEN))
     except (KeyError, OSError, ValueError) as exc:
         return run_all(f"could not resolve PR #{number}'s head: {exc}")
     if not fetch(pr_head, queue_head):
@@ -99,9 +105,9 @@ def merge_group(base: str, queue_head: str) -> int:
 
 
 def main() -> int:
-    event = os.environ.get("EVENT_NAME", "")
-    base = os.environ.get("BASE_SHA", "")
-    head = os.environ.get("HEAD_SHA", "")
+    event = _env.get_str_or(EnvKey.EVENT_NAME)
+    base = _env.get_str_or(EnvKey.BASE_SHA)
+    head = _env.get_str_or(EnvKey.HEAD_SHA)
     if not base or not head:
         return run_all(f"{event or 'this event'} has no base to judge against")
     if event == "pull_request":

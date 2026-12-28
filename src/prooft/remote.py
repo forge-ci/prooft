@@ -103,7 +103,7 @@ def attest(
         raise RemoteRefused("working tree became dirty during the remote run")
     statement = open_evidence(data, pinned)
     check_run(statement, pinned, head.tree)
-    commit = statement.get("commit") or statement.get("base_commit")
+    commit = statement.commit or statement.base_commit
     if commit != before.sha:
         raise RemoteRefused(f"the result is for commit {commit!r}, not {before.sha[:12]}")
     if signed_at_of(statement) < started - CLOCK_SKEW_SECONDS:

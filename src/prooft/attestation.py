@@ -28,12 +28,14 @@ boundary; versions 1 and 2, and version 3 read without that check, are not.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
+from enum import Enum
 import hashlib
 import json
 import re
 import time
-from typing import Literal, TypeAlias
+from typing import TypeAlias, cast
 
 from prooft.platforms import host_label
 
@@ -65,7 +67,19 @@ def check_sig(sig: str) -> str:
     return sig
 
 
-Via = Literal["run", "reused"]
+class Via(Enum):
+    RUN = "run"
+    REUSED = "reused"
+
+
+def parse_via(value: Via | str) -> Via:
+    if isinstance(value, Via):
+        return value
+    try:
+        return Via(value)
+    except ValueError as exc:
+        raise ValueError(f"unsupported via {value!r}") from exc
+
 
 _TRAILER = re.compile(rf"^{TRAILER_KEY}:\s*(?P<body>\{{.*\}})\s*$", re.MULTILINE)
 #: A record that was started (``{``) but never closed, e.g. cut off. Prose naming the key is not one.
@@ -84,7 +98,7 @@ class Attestation:
     parents: tuple[str, ...]
     lane: str
     key: str = ""
-    via: str = "run"
+    via: Via = Via.RUN
     secs: int | None = None
     host: str = ""
     at: int = 0
@@ -107,7 +121,7 @@ class Attestation:
         parents: tuple[str, ...] | list[str],
         lane: str,
         key: str = "",
-        via: Via = "run",
+        via: Via | str = Via.RUN,
         secs: int | None = None,
         at: int | None = None,
         host: str | None = None,
@@ -123,7 +137,7 @@ class Attestation:
             parents=tuple(parents),
             lane=lane,
             key=key,
-            via=via,
+            via=parse_via(via),
             secs=secs,
             host=host_label() if host is None else host,
             at=int(time.time()) if at is None else at,
@@ -139,7 +153,7 @@ class Attestation:
             "parents": list(self.parents),
             "lane": self.lane,
             "key": self.key,
-            "via": self.via,
+            "via": self.via.value,
             "secs": self.secs,
             "host": self.host,
             "at": self.at,
@@ -175,12 +189,12 @@ class Attestation:
     @classmethod
     def from_json(cls, text: str) -> Attestation:
         raw: object = json.loads(text)
-        if not isinstance(raw, dict):
+        if not isinstance(raw, Mapping):
             raise ValueError("attestation is not a JSON object")
-        return cls._from_raw(raw)  # pyright: ignore[reportUnknownArgumentType]
+        return cls._from_raw(cast(Mapping[object, object], raw))
 
     @classmethod
-    def _from_raw(cls, raw: dict[str, object]) -> Attestation:
+    def _from_raw(cls, raw: Mapping[object, object]) -> Attestation:
         strings = ("gate", "tree", "lane", "key", "via", "host", "stamp")
         scope, sig = _scope_and_sig(raw)
         values: dict[str, str] = {}
@@ -205,7 +219,7 @@ class Attestation:
             parents=tuple(str(p) for p in parents),  # pyright: ignore[reportUnknownArgumentType, reportUnknownVariableType]
             lane=values["lane"],
             key=values["key"],
-            via=values["via"],
+            via=parse_via(values["via"]),
             secs=secs,
             host=values["host"],
             at=at,
@@ -215,7 +229,7 @@ class Attestation:
         )
 
 
-def _scope_and_sig(raw: dict[str, object]) -> tuple[str, str]:
+def _scope_and_sig(raw: Mapping[object, object]) -> tuple[str, str]:
     """The version-dependent fields: ``scope`` (v2, v3) and ``sig`` (v3)."""
     version = raw.get("v")
     if type(version) is not int or version not in (LEGACY_VERSION, VERSION, SIGNED_VERSION):

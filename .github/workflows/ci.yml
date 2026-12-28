@@ -106,22 +106,25 @@ jobs:
     needs: [precheck, verify, fast, test-linux-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      sign: ${{ steps.gate.outputs.sign }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Gate
+        id: gate
         env:
           CI_OK_NEEDS_JSON: ${{ toJSON(needs) }}
+          EVENT_NAME: ${{ github.event_name }}
+          GITHUB_REF: ${{ github.ref }}
+          REPO_PRIVATE: ${{ github.event.repository.private }}
         run: python3 ci/ci_ok.py
 
   signed-attestations:
     name: signed-attestations
     needs: [ci-ok, fast, test-linux-x64]
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      toJSON(github.event.repository.private) == 'false' &&
-      needs.ci-ok.result == 'success' && needs.fast.result == 'success' && needs.test-linux-x64.result == 'success'
+    if: needs.ci-ok.outputs.sign == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

@@ -325,13 +325,13 @@ class CiProof:
     @classmethod
     def from_json(cls, text: str) -> CiProof:
         raw: object = json.loads(text)
-        if not isinstance(raw, dict):
+        if not isinstance(raw, Mapping):
             raise ValueError("Ci-Proof record is not a JSON object")
-        return cls._from_raw(cast(dict[str, object], raw))
+        return cls._from_raw(cast(Mapping[object, object], raw))
 
     @classmethod
-    def _from_raw(cls, raw: dict[str, object]) -> CiProof:
-        unknown = set(raw) - _ALLOWED_TOP_KEYS
+    def _from_raw(cls, raw: Mapping[object, object]) -> CiProof:
+        unknown = {str(k) for k in raw} - _ALLOWED_TOP_KEYS
         if unknown:
             raise ValueError(f"unknown Ci-Proof fields: {', '.join(sorted(unknown))}")
         version = raw.get("v")
@@ -428,14 +428,14 @@ def verify_ed25519(proof: CiProof, worker_keys: Sequence[str]) -> bool:
     return False
 
 
-def _require_str(raw: dict[str, object], key: str) -> str:
+def _require_str(raw: Mapping[object, object], key: str) -> str:
     value = raw.get(key)
     if not isinstance(value, str):
         raise ValueError(f"field {key!r} must be a string")
     return value
 
 
-def _require_str_list(raw: dict[str, object], key: str) -> tuple[str, ...]:
+def _require_str_list(raw: Mapping[object, object], key: str) -> tuple[str, ...]:
     value = raw.get(key)
     if not isinstance(value, list):
         raise ValueError(f"field {key!r} must be a list of strings")
@@ -446,9 +446,9 @@ def _require_str_list(raw: dict[str, object], key: str) -> tuple[str, ...]:
 
 
 def _require_domains(raw: object) -> dict[str, str]:
-    if not isinstance(raw, dict) or not raw:
+    if not isinstance(raw, Mapping) or not raw:
         raise ValueError("field 'domains' must be a non-empty JSON object")
-    items = cast(dict[object, object], raw)
+    items = cast(Mapping[object, object], raw)
     out: dict[str, str] = {}
     for key, val in items.items():
         if not isinstance(key, str) or not isinstance(val, str):
@@ -458,9 +458,9 @@ def _require_domains(raw: object) -> dict[str, str]:
 
 
 def _parse_auth(raw: object) -> ProofAuth:
-    if not isinstance(raw, dict):
+    if not isinstance(raw, Mapping):
         raise ValueError("field 'auth' must be a JSON object")
-    obj = cast(dict[str, object], raw)
+    obj = cast(Mapping[object, object], raw)
     raw_kind = obj.get("kind")
     if not isinstance(raw_kind, str):
         raise ValueError("field 'auth.kind' must be a string")
