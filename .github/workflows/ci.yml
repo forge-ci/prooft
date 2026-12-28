@@ -104,7 +104,7 @@ jobs:
     name: CI OK
     if: ${{ always() }}
     needs: [precheck, verify, fast, test-linux-x64]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04 # ci-lint: allow RUN-006 pool routing tracked in forge-ci/prooft#26 (PR #36)
     timeout-minutes: 5
     outputs:
       sign: ${{ steps.gate.outputs.sign }}
@@ -182,7 +182,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 24362f3e60248ebe72ffd261e5585640228cbc5d
+          ref: 544ee39de9a9d6e0829668c8de6861ce845349c0
           path: .ci-lint
           persist-credentials: false
 

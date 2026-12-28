@@ -2,7 +2,7 @@
 # Nothing here generates YAML: it bounds what the workflows may do.
 schema  = 3
 profile = "github-action"   # nearest non-Rust profile: ci.yml has no pure-Python profile yet (docs/RETROSPECTIVE.md)
-linter  = "forge-ci/ci.yml@24362f3e60248ebe72ffd261e5585640228cbc5d"
+linter  = "forge-ci/ci.yml@544ee39de9a9d6e0829668c8de6861ce845349c0"
 
 [platforms]
 linux-x64 = { target = "x86_64-unknown-linux-gnu", runs-on = "ubuntu-24.04", group = "linux" }
@@ -52,7 +52,7 @@ pypi = { auth = "oidc", environment = "pypi", mode = "mock" }
 [[exceptions]]
 rule    = "GEN-004"
 path    = ".github/workflows/ci.yml"
-reason  = "basedpyright (recommended mode) is prooft's Python checker; GEN-004 only accepts pylint. Upstream: accept basedpyright/pyright."
+reason  = "pyrighter (recommended mode) is prooft's Python checker; GEN-004 historically required pylint."
 issue   = "https://github.com/forge-ci/prooft/issues/1"
 expires = "2027-02-01"
 
@@ -60,5 +60,12 @@ expires = "2027-02-01"
 rule    = "SEC-002"
 path    = ".github/workflows/ci.yml"
 reason  = "Only the public main-push signed-attestations job needs GitHub OIDC, to mint the Fulcio signing certificate after both hosted lanes pass."
+issue   = "https://github.com/forge-ci/prooft/issues/23"
+expires = "2027-02-01"
+
+[[exceptions]]
+rule    = "GATE-019"
+path    = "ci-attestations.yml"
+reason  = "prooft dogfoods its own multi-lane attestation policy (py-static + tests) to exercise signed test-lane attestations in shadow mode."
 issue   = "https://github.com/forge-ci/prooft/issues/23"
 expires = "2027-02-01"

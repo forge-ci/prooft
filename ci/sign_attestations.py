@@ -9,7 +9,7 @@ from prooft._env import EnvKey
 from prooft.cli import main
 
 CHECKS = {
-    "py-static": ["python/all/basedpyright", "python/all/ruff-check", "python/all/ruff-format"],
+    "py-static": ["python/all/pyrighter", "python/all/ruff-check", "python/all/ruff-format"],
     "tests": ["python/linux-x64/test"],
 }
 

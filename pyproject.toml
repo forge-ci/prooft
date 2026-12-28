@@ -27,7 +27,14 @@ remote = ["cryptography>=42"]
 prooft = "prooft.cli:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-xdist>=3.6", "ruff>=0.14", "basedpyright>=1.31", "sigstore>=4.0", "cryptography>=42"]
+dev = [
+  "pytest>=8",
+  "pytest-xdist>=3.6",
+  "ruff>=0.14",
+  "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
+  "sigstore>=4.0",
+  "cryptography>=42",
+]
 
 [build-system]
 requires = ["uv_build>=0.8,<0.12"]
@@ -56,8 +63,8 @@ max-complexity = 10
 quote-style = "double"
 indent-style = "space"
 
-# ── types: basedpyright ─────────────────────────────────────────────────────
-[tool.basedpyright]
+# ── types: pyrighter ────────────────────────────────────────────────────────
+[tool.pyrighter]
 include = ["src", "tests", "ci", "ci.py"]
 pythonVersion = "3.10"
 typeCheckingMode = "recommended"
