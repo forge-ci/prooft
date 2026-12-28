@@ -343,6 +343,8 @@ class ScopeOwners:
             raise ValueError("scope-owner policy: 'version' must be 1")
         scopes: dict[str, ScopeOwner] = {}
         for name, value in _obj(top.get("scopes")).items():
+            if not isinstance(name, str):
+                raise ValueError("scope name must be a string")
             entry = _obj(value)
             owner = entry.get("repository_owner_id")
             if not isinstance(owner, str) or not owner.isdigit():
@@ -570,10 +572,10 @@ def trust_root(spec: str) -> TrustRoot:
     return SigstorePublic() if spec == "sigstore" else LocalCA(Path(spec).read_bytes())
 
 
-def _obj(value: object) -> dict[str, object]:
-    if not isinstance(value, dict):
+def _obj(value: object) -> Mapping[object, object]:
+    if not isinstance(value, Mapping):
         raise TypeError("expected a JSON object")
-    return cast("dict[str, object]", value)
+    return cast(Mapping[object, object], value)
 
 
 def _list(value: object) -> list[object]:

@@ -54,7 +54,7 @@ from prooft.signing import BadSignature, SignedCheck, bundle_digest, open_proof_
 CLOCK_SKEW_SECONDS = 60.0
 
 
-class State(str, Enum):
+class State(Enum):
     VALID = "valid"
     MISSING = "missing"
     UNDECLARED = "undeclared"
@@ -151,7 +151,9 @@ def _judge(
     if now is not None and not fresh(att.at, now, policy.max_age_seconds(declared.lane)):
         return GateStatus(att.gate, State.STALE, "expired, or timestamped in the future")
     how = "same tree" if att.tree == commit.tree and att.parents == commit.parents else "inputs unchanged"
-    return GateStatus(att.gate, State.VALID, f"{att.via} by lane {att.lane} on {att.host or 'unknown host'} ({how})")
+    return GateStatus(
+        att.gate, State.VALID, f"{att.via.value} by lane {att.lane} on {att.host or 'unknown host'} ({how})"
+    )
 
 
 def _judge_signed(
@@ -418,11 +420,23 @@ def verify(
     return Verdict(commit.sha, tuple(statuses), malformed)
 
 
+class DecisionKind(Enum):
+    ATTESTED = "attested"
+    NOT_ATTESTED = "not-attested"
+    UNTRUSTED = "untrusted"
+    UNREADABLE = "unreadable"
+
+
 @dataclass(frozen=True)
 class JobDecision:
     job: str
     skip: bool
-    reason: str
+    detail: str
+    kind: DecisionKind = DecisionKind.NOT_ATTESTED
+
+    @property
+    def reason(self) -> str:
+        return self.detail
 
     @property
     def output_name(self) -> str:
@@ -453,19 +467,22 @@ class Plan:
 
 
 def decide(policy: Policy, verdict: Verdict, *, trusted: bool = True, untrusted_reason: str = "") -> Plan:
+    unreadable_records = False
     if trusted and verdict.malformed:
         # the record may have named any gate, so no proof on this commit can be taken at its word
         trusted = False
+        unreadable_records = True
         untrusted_reason = f"unreadable record on the commit (amend its message): {'; '.join(verdict.malformed)}"
     decisions: list[JobDecision] = []
     for job, gates in policy.jobs.items():
         if not trusted:
-            decisions.append(JobDecision(job, False, untrusted_reason or "head is not trusted"))
+            kind = DecisionKind.UNREADABLE if unreadable_records else DecisionKind.UNTRUSTED
+            decisions.append(JobDecision(job, False, untrusted_reason or "head is not trusted", kind))
             continue
         lacking = [g for g in gates if verdict.state(g) is not State.VALID]
         if lacking:
             states = ", ".join(f"{g}={verdict.state(g)}" for g in lacking)
-            decisions.append(JobDecision(job, False, f"not attested: {states}"))
+            decisions.append(JobDecision(job, False, f"not attested: {states}", DecisionKind.NOT_ATTESTED))
         else:
-            decisions.append(JobDecision(job, True, f"all {len(gates)} gate(s) attested"))
+            decisions.append(JobDecision(job, True, f"all {len(gates)} gate(s) attested", DecisionKind.ATTESTED))
     return Plan(verdict, tuple(decisions))

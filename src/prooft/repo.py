@@ -14,14 +14,15 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import time
+from typing import TypedDict
 
+from prooft._env import EnvKey, child_env
 from prooft.adapters import soldr as soldr_adapter
-from prooft.attestation import Attestation, JsonValue, Trailers, Via, append
+from prooft.attestation import Attestation, JsonValue, Trailers, Via, append, parse_via
 from prooft.dag import DagResolution, TrustContext, resolve_proofs
 from prooft.domains import compute_all_domain_digests
 from prooft.evidence import RemoteCheck, evidence_dir
@@ -40,6 +41,14 @@ DEFAULT_SURFACES: tuple[str, ...] = (POLICY_FILE, ".github/", "ci.toml", "local-
 
 #: Title tags that force every job to run remotely.
 FORCE_TAGS: tuple[str, ...] = ("[ci-full]", "[ci-remote]", "[no-attest]")
+
+
+class EmittedBundleJson(TypedDict):
+    v: int
+    sha: str
+    tree: str
+    parents: list[str]
+    attestations: list[dict[str, JsonValue]]
 
 
 class LaneFailed(RuntimeError):
@@ -138,7 +147,7 @@ class Repo:
         policy: Policy | None = None,
         secs: int | None = None,
         key: str = "",
-        via: Via = "run",
+        via: Via | str = Via.RUN,
         at: int | None = None,
         scope: str = "",
         signer: Signer | None = None,
@@ -150,6 +159,7 @@ class Repo:
         signed once, the bundle is stored in ``bundles`` and every record of
         that lane becomes version 3, naming the bundle by its sha256.
         """
+        parsed_via = parse_via(via)
         if signer is not None and (not scope or bundles is None):
             raise ValueError("signing needs a scope and a ledger for the bundle")
         policy = policy or self.policy()
@@ -173,7 +183,7 @@ class Repo:
                     "lane": lane,
                     "key": lane_k,
                     "gates": list(paths),
-                    "via": via,
+                    "via": parsed_via.value,
                     "secs": secs,
                     "host": host,
                     "at": when,
@@ -188,7 +198,7 @@ class Repo:
                     parents=head.parents,
                     lane=lane,
                     key=lane_k,
-                    via=via,
+                    via=parsed_via,
                     secs=secs,
                     at=when,
                     host=host,
@@ -388,7 +398,7 @@ class Repo:
         if not self.git.is_clean():
             raise RuntimeError("working tree is dirty: commit first, prooft attests commits")
         before = self.commit()
-        env = {**os.environ, "SOLDR_PORCELAIN": "1", "CI": "true"}
+        env = child_env({EnvKey.SOLDR_PORCELAIN: "1", EnvKey.CI: "true"})
         started = time.monotonic()
         proc = subprocess.run(list(command), cwd=self.root, env=env, capture_output=True, text=True, check=False)
         secs = int(time.monotonic() - started)
@@ -399,22 +409,24 @@ class Repo:
         sha = self.stamp(gates, policy=policy, secs=secs) if gates else self.commit().sha
         return SoldrRun(sha=sha, gates=gates, exit_code=proc.returncode)
 
-    def emit(self, rev: str = "HEAD", *, policy: Policy | None = None) -> dict[str, object]:
+    def emit(self, rev: str = "HEAD", *, policy: Policy | None = None) -> EmittedBundleJson:
         """A JSON-ready bundle of ``rev``'s *valid* attestations, for tools that cannot amend commits."""
         policy = policy or self.policy()
         commit = self.commit(rev)
         valid = set(self.verify(rev, policy=policy).valid)
-        return {
-            "v": 1,
-            "sha": commit.sha,
-            "tree": commit.tree,
-            "parents": list(commit.parents),
-            "attestations": [
+        return EmittedBundleJson(
+            v=1,
+            sha=commit.sha,
+            tree=commit.tree,
+            parents=list(commit.parents),
+            attestations=[
                 json.loads(a.to_json()) for a in Trailers.parse(commit.message).attestations if a.gate in valid
             ],
-        }
+        )
 
-    def apply(self, bundle: Mapping[str, object], *, policy: Policy | None = None) -> tuple[str, ...]:
+    def apply(
+        self, bundle: EmittedBundleJson | Mapping[str, object], *, policy: Policy | None = None
+    ) -> tuple[str, ...]:
         """Stamp HEAD with every attestation in ``bundle`` that is valid *for HEAD*; return those gates.
 
         A bundle produced elsewhere (a build farm, another clone) is judged
@@ -609,7 +621,7 @@ class LaneRun:
         *,
         secs: int | None = None,
         key: str = "",
-        via: Via = "run",
+        via: Via | str = Via.RUN,
         at: int | None = None,
         scope: str = "",
         signer: Signer | None = None,

@@ -21,7 +21,7 @@ from pathlib import Path
 import stat
 
 from prooft.git import GitError
-from prooft.policy import Policy, PolicyError
+from prooft.policy import Policy, PolicyError, PolicyMode
 from prooft.repo import Repo
 from prooft.verify import State, verify
 
@@ -79,7 +79,7 @@ def check_push(repo: Repo, stdin_lines: Iterable[str]) -> PushResult:
         # a new branch has no remote tip: compare against the default branch instead
         remote = _policy_at(repo, remote_sha if remote_sha != ZERO else "refs/remotes/origin/HEAD")
         remote = remote or (_policy_at(repo, "refs/remotes/origin/main") if remote_sha == ZERO else None)
-        enforce = policy.mode == "enforce" or (remote is not None and remote.mode == "enforce")
+        enforce = policy.mode is PolicyMode.ENFORCE or (remote is not None and remote.mode is PolicyMode.ENFORCE)
         verdict = verify(repo.commit(local_sha), policy)
         bad = [s for s in verdict.statuses if s.state is not State.VALID]
         if not bad:

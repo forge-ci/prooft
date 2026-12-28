@@ -29,7 +29,7 @@ def test_emit_lists_only_valid_attestations(dev: Repo) -> None:
     assert bundle["sha"] == dev.commit().sha
     entries = bundle["attestations"]
     assert isinstance(entries, list)
-    assert [e["gate"] for e in entries] == ["python/all/lint"]  # pyright: ignore[reportUnknownVariableType]
+    assert [e["gate"] for e in entries] == ["python/all/lint"]
 
 
 def test_farm_bundle_applies_to_the_same_commit(hub: FakeGitHub, dev: Repo) -> None:

@@ -30,7 +30,7 @@ from pathlib import Path
 import re
 import time
 from types import MappingProxyType
-from typing import Protocol, cast, final
+from typing import Protocol, TypedDict, cast, final
 import urllib.parse
 import urllib.request
 
@@ -218,6 +218,67 @@ class DomainResolution:
         return self.status is DomainStatus.PROVEN
 
 
+class BaseAnchorJson(TypedDict):
+    kind: str
+    commit_sha: str
+    proven_domains: list[str]
+    detail: str
+
+
+class DomainResolutionJson(TypedDict):
+    status: str
+    digest: str
+    source: str | None
+    proved_at_commit: str
+    detail: str
+
+
+class DagResolutionJson(TypedDict):
+    base_sha: str
+    merge_base_sha: str
+    head_sha: str
+    ok: bool
+    failure: str
+    failure_detail: str
+    nodes_visited: int
+    max_depth_reached: int
+    base_anchor: BaseAnchorJson | None
+    domains: dict[str, DomainResolutionJson]
+
+
+@dataclass(frozen=True)
+class _WorkflowRunRecord:
+    run_id: str
+    path: object
+    event: str
+    head_sha: object
+    status: object
+    conclusion: object
+    head_repository: object
+    timestamp: float | None
+
+    @classmethod
+    def from_raw(cls, item: object) -> _WorkflowRunRecord | None:
+        if not isinstance(item, Mapping):
+            return None
+        raw = cast(Mapping[object, object], item)
+        head_repo = raw.get("head_repository")
+        repo_name = (
+            cast(Mapping[object, object], head_repo).get("full_name") if isinstance(head_repo, Mapping) else None
+        )
+        ts = _epoch(raw.get("updated_at")) or _epoch(raw.get("created_at"))
+        return cls(
+            run_id=str(raw.get("id", "")),
+            path=raw.get("path"),
+            event=str(raw.get("event", "")),
+            head_sha=raw.get("head_sha"),
+            status=raw.get("status"),
+            conclusion=raw.get("conclusion"),
+            head_repository=repo_name,
+            timestamp=ts,
+        )
+
+
 @dataclass(frozen=True)
 class DagResolution:
     """Full result of ``resolve_proofs`` over ``merge_base(base_sha, head_sha)..head_sha``."""
@@ -252,37 +313,37 @@ class DagResolution:
     def ok(self) -> bool:
         return not self.failed_closed and bool(self.domains) and all(res.proven for res in self.domains.values())
 
-    def to_dict(self) -> dict[str, object]:  # stringly: edge
-        return {
-            "base_sha": self.base_sha,
-            "merge_base_sha": self.merge_base_sha,
-            "head_sha": self.head_sha,
-            "ok": self.ok,
-            "failure": _ENUM_WIRE_FAILURE[self.failure],
-            "failure_detail": self.failure_detail,
-            "nodes_visited": self.nodes_visited,
-            "max_depth_reached": self.max_depth_reached,
-            "base_anchor": (
-                {
-                    "kind": _ENUM_WIRE_ANCHOR[self.base_anchor.kind],
-                    "commit_sha": self.base_anchor.commit_sha,
-                    "proven_domains": sorted(self.base_anchor.proven_domains),
-                    "detail": self.base_anchor.detail,
-                }
+    def to_dict(self) -> DagResolutionJson:  # stringly: edge
+        return DagResolutionJson(
+            base_sha=self.base_sha,
+            merge_base_sha=self.merge_base_sha,
+            head_sha=self.head_sha,
+            ok=self.ok,
+            failure=_ENUM_WIRE_FAILURE[self.failure],
+            failure_detail=self.failure_detail,
+            nodes_visited=self.nodes_visited,
+            max_depth_reached=self.max_depth_reached,
+            base_anchor=(
+                BaseAnchorJson(
+                    kind=_ENUM_WIRE_ANCHOR[self.base_anchor.kind],
+                    commit_sha=self.base_anchor.commit_sha,
+                    proven_domains=sorted(self.base_anchor.proven_domains),
+                    detail=self.base_anchor.detail,
+                )
                 if self.base_anchor is not None
                 else None
             ),
-            "domains": {
-                name: {
-                    "status": _ENUM_WIRE_DOMAIN_STATUS[res.status],
-                    "digest": res.digest,
-                    "source": _ENUM_WIRE_SOURCE[res.source] if res.source is not None else None,
-                    "proved_at_commit": res.proved_at_commit,
-                    "detail": res.detail,
-                }
+            domains={
+                name: DomainResolutionJson(
+                    status=_ENUM_WIRE_DOMAIN_STATUS[res.status],
+                    digest=res.digest,
+                    source=_ENUM_WIRE_SOURCE[res.source] if res.source is not None else None,
+                    proved_at_commit=res.proved_at_commit,
+                    detail=res.detail,
+                )
                 for name, res in sorted(self.domains.items())
             },
-        }
+        )
 
 
 # ── concrete base anchor & hosted OIDC verifiers ─────────────────────────
@@ -377,9 +438,9 @@ class DecisiveRunBaseAnchorVerifier:
             payload = fetcher(url)
         except (OSError, ValueError):
             return None
-        if not isinstance(payload, dict):
+        if not isinstance(payload, Mapping):
             return None
-        runs = cast(dict[str, object], payload).get("workflow_runs")
+        runs = cast(Mapping[object, object], payload).get("workflow_runs")
         if not isinstance(runs, list):
             return None
         best = self._newest_green_run(cast(list[object], runs), commit.sha, now)
@@ -397,30 +458,25 @@ class DecisiveRunBaseAnchorVerifier:
     def _newest_green_run(self, runs: list[object], sha: str, now: float) -> tuple[str, float, str] | None:
         best: tuple[str, float, str] | None = None
         for item in runs:
-            if not isinstance(item, dict):
+            run = _WorkflowRunRecord.from_raw(item)
+            if run is None or not self._is_matching_green_run(run, sha):
                 continue
-            run = cast(dict[str, object], item)
-            if not self._is_matching_green_run(run, sha):
+            if run.timestamp is None:
                 continue
-            ts = _epoch(run.get("updated_at")) or _epoch(run.get("created_at"))
-            if ts is None:
+            if self.check_age and not fresh(run.timestamp, now, self.max_age_hours * 3600):
                 continue
-            if self.check_age and not fresh(ts, now, self.max_age_hours * 3600):
-                continue
-            if best is None or ts > best[1]:
-                best = (str(run.get("id", "")), ts, str(run.get("event", "")))
+            if best is None or run.timestamp > best[1]:
+                best = (run.run_id, run.timestamp, run.event)
         return best
 
-    def _is_matching_green_run(self, run: dict[str, object], sha: str) -> bool:
-        head_repo = run.get("head_repository")
-        repo_name = cast(dict[str, object], head_repo).get("full_name") if isinstance(head_repo, dict) else None
+    def _is_matching_green_run(self, run: _WorkflowRunRecord, sha: str) -> bool:
         return (
-            run.get("path") == self.workflow
-            and run.get("event") in self.events
-            and run.get("head_sha") == sha
-            and run.get("status") == "completed"
-            and run.get("conclusion") == "success"
-            and repo_name == self.repository
+            run.path == self.workflow
+            and run.event in self.events
+            and run.head_sha == sha
+            and run.status == "completed"
+            and run.conclusion == "success"
+            and run.head_repository == self.repository
         )
 
 

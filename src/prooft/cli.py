@@ -32,13 +32,13 @@ import argparse
 from collections.abc import Sequence
 from enum import Enum
 import json
-import os
 from pathlib import Path
 import sys
 import time
 
 import prooft
 from prooft import hook, remote, runner
+from prooft._env import EnvKey, flag, get_str, get_str_or
 from prooft.attestation import JsonValue, check_scope
 from prooft.dag import (
     DEFAULT_MAX_DEPTH,
@@ -101,7 +101,7 @@ def _plan_report(plan: Plan, as_json: bool) -> str:
 
 
 def _write_outputs(plan: Plan) -> None:
-    path = os.environ.get("GITHUB_OUTPUT")
+    path = get_str(EnvKey.GITHUB_OUTPUT)
     if not path:
         return
     with open(path, "a", encoding="utf-8") as handle:
@@ -207,9 +207,9 @@ def _cmd_remote(repo: prooft.Repo, args: argparse.Namespace) -> int:
 
 def _cmd_sign_ci(repo: prooft.Repo, args: argparse.Namespace) -> int:
     head = repo.commit()
-    if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("GITHUB_SHA") != head.sha:
+    if not flag(EnvKey.GITHUB_ACTIONS) or get_str(EnvKey.GITHUB_SHA) != head.sha:
         raise ValueError("sign-ci requires GitHub Actions with the exact GITHUB_SHA checked out")
-    scope = check_scope(os.environ.get("GITHUB_REPOSITORY_ID", ""))
+    scope = check_scope(get_str_or(EnvKey.GITHUB_REPOSITORY_ID))
     if not scope.isascii() or not scope.isdecimal():
         raise ValueError("sign-ci requires GITHUB_REPOSITORY_ID")
     policy = repo.policy(head.sha)
@@ -387,8 +387,8 @@ def _ledger(args: argparse.Namespace) -> Ledger | None:
     if not spec:
         return None
     if spec == "github":
-        repository = os.environ.get("GITHUB_REPOSITORY", "")
-        return GitHubArtifacts(repository, os.environ.get("GITHUB_TOKEN", ""), name=args.ledger_name)
+        repository = get_str_or(EnvKey.GITHUB_REPOSITORY)
+        return GitHubArtifacts(repository, get_str_or(EnvKey.GITHUB_TOKEN), name=args.ledger_name)
     return DirLedger(Path(spec), name=args.ledger_name)
 
 

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
+from prooft import _env
+from prooft._env import EnvKey
 from prooft.cli import main
 
 CHECKS = {
@@ -16,15 +17,15 @@ CHECKS = {
 def sign_attestations() -> int:
     expected = [
         "--repository",
-        os.environ["GITHUB_REPOSITORY"],
+        _env.require(EnvKey.GITHUB_REPOSITORY),
         "--workflow",
-        os.environ["GITHUB_WORKFLOW_REF"],
+        _env.require(EnvKey.GITHUB_WORKFLOW_REF),
         "--ref",
-        os.environ["GITHUB_REF"],
+        _env.require(EnvKey.GITHUB_REF),
         "--head",
-        os.environ["GITHUB_SHA"],
+        _env.require(EnvKey.GITHUB_SHA),
     ]
-    output = Path(os.environ["RUNNER_TEMP"]) / "prooft-attestations"
+    output = Path(_env.require(EnvKey.RUNNER_TEMP)) / "prooft-attestations"
     for lane, checks in CHECKS.items():
         lane_dir = output / lane
         if status := main(["sign-ci", lane, str(lane_dir)]):

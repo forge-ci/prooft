@@ -35,7 +35,7 @@ import json
 from pathlib import Path
 import re
 import time
-from typing import Protocol, cast
+from typing import Protocol, TypedDict, cast
 import urllib.parse
 import urllib.request
 
@@ -49,6 +49,52 @@ BUNDLE_NAME = "prooft-v3-{sig}.sigstore.json"
 REMOTE_NAME = "prooft-remote-{sig}.json"
 SCOPED_NAME = "prooft-v2-{scope}-{lane}-{key}"
 """What ``DEFAULT_NAME`` becomes for a scoped lookup (obs-studio: ``lane-proof-v2-{scope}-{lane}-{key}``)."""
+
+
+class LedgerEntryJson(TypedDict, total=False):
+    lane: str
+    key: str
+    at: float
+    source: str
+    scope: str
+
+
+@dataclass(frozen=True)
+class _ArtifactRecord:
+    name: object
+    expired: object
+    created_at: float | None
+    workflow_run_id: object
+
+    @classmethod
+    def from_raw(cls, value: object) -> _ArtifactRecord:
+        m = _as_map(value)
+        wf = _as_map(m.get("workflow_run"))
+        return cls(
+            name=m.get("name"),
+            expired=m.get("expired"),
+            created_at=_epoch(m.get("created_at")),
+            workflow_run_id=wf.get("id"),
+        )
+
+
+@dataclass(frozen=True)
+class WorkflowRunInfo:
+    path: object
+    event: object
+    head_branch: object
+    head_repository: object
+
+    @classmethod
+    def from_raw(cls, value: object) -> WorkflowRunInfo:
+        m = _as_map(value)
+        head_repo = _as_map(m.get("head_repository"))
+        return cls(
+            path=m.get("path"),
+            event=m.get("event"),
+            head_branch=m.get("head_branch"),
+            head_repository=head_repo.get("full_name"),
+        )
 
 
 def entry_name(name: str, lane: str, key: str, scope: str = "") -> str | None:
@@ -93,7 +139,7 @@ class DirLedger:
         if path is None:
             raise ValueError(f"ledger name {self.name!r} has no {{scope}}: it cannot hold scope {scope!r}")
         path.parent.mkdir(parents=True, exist_ok=True)
-        body: dict[str, object] = {"lane": lane, "key": key, "at": proof.at, "source": source}
+        body: LedgerEntryJson = {"lane": lane, "key": key, "at": proof.at, "source": source}
         if scope:
             body["scope"] = scope
         path.write_text(json.dumps(body) + "\n")
@@ -134,7 +180,7 @@ class DirLedger:
     def lookup(self, lane: str, key: str, scope: str = "") -> Proof | None:
         try:
             path = self._path(lane, key, scope)
-            raw = _obj(json.loads(path.read_text())) if path else {}
+            raw: Mapping[object, object] = _as_map(json.loads(path.read_text())) if path else {}
         except (OSError, ValueError):
             return None
         at = raw.get("at")
@@ -145,13 +191,13 @@ class DirLedger:
         return Proof(lane, key, float(at), str(raw.get("source", "")), scope)
 
 
-def _obj(value: object) -> dict[str, object]:
+def _as_map(value: object) -> Mapping[object, object]:
     """``value`` as a JSON object (empty if it is not one)."""
-    return cast("dict[str, object]", value) if isinstance(value, dict) else {}
+    return cast(Mapping[object, object], value) if isinstance(value, Mapping) else {}
 
 
-def _list(value: object) -> list[object]:
-    return cast("list[object]", value) if isinstance(value, list) else []
+def _as_list(value: object) -> list[object]:
+    return list(cast(list[object], value)) if isinstance(value, list) else []
 
 
 Fetch = Callable[[str], object]
@@ -204,26 +250,33 @@ class GitHubArtifacts:
         query = urllib.parse.urlencode({"name": name, "per_page": 20})
         best: Proof | None = None
         try:
-            for art in map(_obj, _list(_obj(fetch(f"{api}/artifacts?{query}")).get("artifacts"))):
-                at = _epoch(art.get("created_at"))
-                run_id = _obj(art.get("workflow_run")).get("id")
-                if art.get("name") != name or art.get("expired") is not False or at is None or run_id is None:
+            for item in _as_list(_as_map(fetch(f"{api}/artifacts?{query}")).get("artifacts")):
+                art = _ArtifactRecord.from_raw(item)
+                if (
+                    art.name != name
+                    or art.expired is not False
+                    or art.created_at is None
+                    or art.workflow_run_id is None
+                ):
                     continue
-                if best is not None and at <= best.at:
+                if best is not None and art.created_at <= best.at:
                     continue
-                run = _obj(fetch(f"{api}/runs/{run_id}"))
+                run = WorkflowRunInfo.from_raw(fetch(f"{api}/runs/{art.workflow_run_id}"))
                 if self.trusted(run):
-                    best = Proof(lane, key, at, f"run {run_id} ({run.get('event')}, {run.get('head_branch')})", scope)
+                    best = Proof(
+                        lane,
+                        key,
+                        art.created_at,
+                        f"run {art.workflow_run_id} ({run.event}, {run.head_branch})",
+                        scope,
+                    )
         except (OSError, ValueError):
             return None
         return best
 
-    def trusted(self, run: dict[str, object]) -> bool:
-        return (
-            run.get("path") == self.workflow
-            and run.get("event") in self.events
-            and _obj(run.get("head_repository")).get("full_name") == self.repository
-        )
+    def trusted(self, run: WorkflowRunInfo | Mapping[object, object]) -> bool:
+        info = run if isinstance(run, WorkflowRunInfo) else WorkflowRunInfo.from_raw(run)
+        return info.path == self.workflow and info.event in self.events and info.head_repository == self.repository
 
 
 def credit(

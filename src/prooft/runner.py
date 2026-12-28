@@ -26,7 +26,6 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-import os
 from pathlib import Path
 import re
 import subprocess
@@ -34,7 +33,8 @@ import sys
 import time
 from typing import TextIO
 
-from prooft.attestation import TRAILER_KEY, Trailers, strip
+from prooft._env import EnvKey, child_env
+from prooft.attestation import TRAILER_KEY, Trailers, Via, strip
 from prooft.git import GitError
 from prooft.policy import Policy, PolicyError
 from prooft.repo import LaneFailed, Repo
@@ -158,7 +158,7 @@ def _attested(repo: Repo, policy: Policy, lane: str) -> bool:
 def _run_dirty(repo: Repo, step: Step) -> None:
     """Run a lane on a dirty tree: judged by exit code, nothing stamped."""
     before = repo.git.worktree_tree()
-    env = {**os.environ, "SOLDR_PORCELAIN": "1"} if _is_soldr_lint(step.argv) else None
+    env = child_env({EnvKey.SOLDR_PORCELAIN: "1"}) if _is_soldr_lint(step.argv) else None
     code = subprocess.run(list(step.argv), cwd=repo.root, env=env, check=False).returncode
     if code != 0:
         raise LaneFailed(step.lane, code)
@@ -229,10 +229,11 @@ def _subject_and_body(message: str) -> tuple[str, str]:
     return subject.strip(), rest.strip("\n")
 
 
-def _result(gate: str, via: str) -> str:
+def _result(gate: str, via: Via | str) -> str:
     if gate.endswith("/unchanged"):
         return "unchanged, skipped"
-    return "passed" if via in ("", "run") else f"passed ({via})"
+    label = via.value if isinstance(via, Via) else via
+    return "passed" if label in ("", Via.RUN.value) else f"passed ({label})"
 
 
 def pr_text(messages: Sequence[str]) -> tuple[str, str]:
