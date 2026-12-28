@@ -42,11 +42,11 @@ def gate_lint(_: list[str]) -> int:
 
 
 def gate_types(_: list[str]) -> int:
-    return sh([*UV, "basedpyright"])
+    return sh([*UV, "basedpyright", "--threads"])
 
 
 def gate_test(extra: list[str]) -> int:
-    return sh([*UV, "pytest", *extra])
+    return sh([*UV, "pytest", "-q", "-n", "auto", *extra])
 
 
 def gate_fix(_: list[str]) -> int:
