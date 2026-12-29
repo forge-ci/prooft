@@ -819,7 +819,7 @@ dependencies = [
     { name = "nodejs-wheel-binaries" },
 ]
 wheels = [
-    { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl", hash = "sha256:0ff8e25438e455ed6241f42bc6bb9940983ea42232fe9aa401549b82e18e33c7" },
+    { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl", hash = "sha256:7f4463ba1c9fd0f69a3907c1116f061dc6485a9ead24355c70b90fd27f2f2dd6" },
 ]
 
 [package.metadata]
