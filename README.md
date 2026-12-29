@@ -228,7 +228,7 @@ the exact tree the worker linted, and never satisfies `--scope` or
 import prooft
 
 repo = prooft.open(".")
-repo.lane("lint").run(["ruff", "check", "."])  # run a lane, stamp its gates
+repo.lane("lint").run(["soldr", "lint", "python", "--check"])  # run a lane, stamp its gates
 repo.soldr()  # soldr lint -> per-target Rust gates
 repo.verify().ok("python/all/fmt")  # True
 plan = repo.plan(base="origin/main", title="Add x")
