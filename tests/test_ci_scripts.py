@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 from pathlib import Path
 import shutil
@@ -19,6 +20,18 @@ from tests.conftest import commit
 
 ROOT = Path(__file__).resolve().parents[1]
 
+REAL_JOBS_POLICY = """\
+version: 1
+lanes:
+  lint: {max-age-hours: 24}
+gates:
+  python/all/lint: {lane: lint}
+  python/linux-x64/test: {lane: tests}
+jobs:
+  ci.yml:fast: [python/all/lint]
+  ci.yml:test-linux-x64: [python/linux-x64/test]
+"""
+
 
 def load(name: str) -> ModuleType:
     spec = importlib.util.spec_from_file_location(name, ROOT / "ci" / f"{name}.py")
@@ -30,11 +43,13 @@ def load(name: str) -> ModuleType:
 
 
 ci_ok = load("ci_ok")
+verify_script = load("verify")
 
 
 def needs(fast: str, skip_fast: str = "false") -> dict[str, dict[str, object]]:
+    plan = json.dumps({"run_fast": skip_fast != "true", "run_test_linux_x64": True}, separators=(",", ":"))
     return {
-        "verify": {"result": "success", "outputs": {"skip_fast": skip_fast}},
+        "verify": {"result": "success", "outputs": {"plan": plan}},
         "fast": {"result": fast, "outputs": {}},
     }
 
@@ -46,6 +61,42 @@ def test_ci_ok_green_when_all_succeed() -> None:
 def test_ci_ok_credits_only_verified_skips() -> None:
     assert ci_ok.judge(needs("skipped", skip_fast="true")) == []
     assert ci_ok.judge(needs("skipped", skip_fast="false")) == ["fast: skipped"]
+
+
+def test_ci_ok_fails_closed_on_malformed_verify_plan() -> None:
+    bad_needs: dict[str, dict[str, object]] = {
+        "verify": {"result": "success", "outputs": {"plan": "{not-json"}},
+        "fast": {"result": "skipped", "outputs": {}},
+    }
+    assert ci_ok.judge(bad_needs) == ["fast: skipped"]
+
+
+def test_ci_ok_legacy_skip_fallback_when_plan_absent() -> None:
+    legacy_needs: dict[str, dict[str, object]] = {
+        "verify": {"result": "success", "outputs": {"skip_fast": "true"}},
+        "fast": {"result": "skipped", "outputs": {}},
+    }
+    assert ci_ok.judge(legacy_needs) == []
+
+
+def test_ci_ok_emits_typed_plan_json(tmp_path: Path) -> None:
+    out = tmp_path / "github_output"
+    out.write_text("")
+    all_green: dict[str, dict[str, object]] = {
+        **needs("success"),
+        "test-linux-x64": {"result": "success", "outputs": {}},
+    }
+    env = {
+        **os.environ,
+        "CI_OK_NEEDS_JSON": json.dumps(all_green),
+        "EVENT_NAME": "push",
+        "GITHUB_REF": "refs/heads/main",
+        "REPO_PRIVATE": "false",
+        "GITHUB_OUTPUT": str(out),
+    }
+    subprocess.run([sys.executable, str(ROOT / "ci" / "ci_ok.py")], env=env, check=True, capture_output=True)
+    outputs = dict(line.split("=", 1) for line in out.read_text().splitlines())
+    assert json.loads(outputs["plan"]) == {"sign": True}
 
 
 @pytest.mark.parametrize("result", ["failure", "cancelled"])
@@ -65,25 +116,41 @@ def run_verify(base: Repo, env: dict[str, str], tmp: Path) -> dict[str, str]:
     return dict(line.split("=", 1) for line in out.read_text().splitlines())
 
 
-def test_verify_skips_attested_head_judged_by_base(hub: FakeGitHub, dev: Repo, tmp_path: Path) -> None:
-    # the conftest policy uses ci.yml:lint / ci.yml:test; verify.py only reports its own jobs
-    commit(dev, "a.txt", "1", "add a")
-    dev.lane("lint").run(["true"])
-    dev.lane("tests").run(["true"])
-    dev.git.run("push", "-q", "origin", "HEAD:refs/heads/feature")
+def test_verify_skips_attested_head_judged_by_base(hub: FakeGitHub, tmp_path: Path) -> None:
+    seed = hub.clone("seed_real")
+    commit(seed, "ci-attestations.yml", REAL_JOBS_POLICY, "use ci.yml job names")
+    seed.git.run("push", "-q", "origin", "HEAD:main")
+
+    feature = hub.clone("feature_real")
+    feature.git.run("checkout", "-q", "-b", "feature-real")
+    commit(feature, "a.txt", "1", "add a")
+    feature.lane("lint").run(["true"])
+    feature.lane("tests").run(["true"])
+    feature.git.run("push", "-q", "origin", "HEAD:refs/heads/feature-real")
+
     base = hub.clone("base")
-    env = {"EVENT_NAME": "pull_request", "BASE_SHA": base.commit().sha, "HEAD_SHA": dev.commit().sha}
+    env = {"EVENT_NAME": "pull_request", "BASE_SHA": base.commit().sha, "HEAD_SHA": feature.commit().sha}
     outputs = run_verify(base, env, tmp_path)
-    assert outputs == {"skip_lint": "true", "skip_test": "true"}
+    assert json.loads(outputs["plan"]) == {"run_fast": False, "run_test_linux_x64": False}
 
 
 def test_verify_push_event_skips_nothing(hub: FakeGitHub, tmp_path: Path) -> None:
     base = hub.clone("base")
     outputs = run_verify(base, {"EVENT_NAME": "push", "BASE_SHA": "", "HEAD_SHA": base.commit().sha}, tmp_path)
-    assert outputs == {"skip_fast": "false", "skip_test-linux-x64": "false"}
+    assert json.loads(outputs["plan"]) == {"run_fast": True, "run_test_linux_x64": True}
 
 
-verify_script = load("verify")
+def test_plan_from_prooft_report_fail_closed() -> None:
+    assert verify_script.plan_from_prooft_report(None) == verify_script.VerifyPlan(
+        run_fast=True, run_test_linux_x64=True
+    )
+    assert verify_script.plan_from_prooft_report({"jobs": "invalid"}) == verify_script.VerifyPlan(
+        run_fast=True, run_test_linux_x64=True
+    )
+    partial = {"jobs": [{"job": "ci.yml:fast", "skip": True}]}
+    assert verify_script.plan_from_prooft_report(partial) == verify_script.VerifyPlan(
+        run_fast=False, run_test_linux_x64=True
+    )
 
 
 @pytest.mark.parametrize(
@@ -101,7 +168,8 @@ def test_queue_pr_number(ref: str, number: int | None) -> None:
 def test_verify_merge_group_without_a_pr_skips_nothing(hub: FakeGitHub, tmp_path: Path) -> None:
     base = hub.clone("base")
     env = {"EVENT_NAME": "merge_group", "BASE_SHA": base.commit().sha, "HEAD_SHA": base.commit().sha, "QUEUE_REF": "x"}
-    assert run_verify(base, env, tmp_path) == {"skip_fast": "false", "skip_test-linux-x64": "false"}
+    outputs = run_verify(base, env, tmp_path)
+    assert json.loads(outputs["plan"]) == {"run_fast": True, "run_test_linux_x64": True}
 
 
 def test_python_lint_gates_follow_gate_020() -> None:

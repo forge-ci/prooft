@@ -28,7 +28,7 @@ jobs:
       pr-title: ${{ github.event.pull_request.title || '' }}
       event-name: ${{ github.event_name }}
 
-  verify:
+  verify: # ci-plan: ci/verify.py::VerifyPlan
     name: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -36,8 +36,7 @@ jobs:
       contents: read
       pull-requests: read # merge_group: resolve the queued PR's head sha
     outputs:
-      skip_fast: ${{ steps.plan.outputs.skip_fast }}
-      skip_test-linux-x64: ${{ steps.plan.outputs.skip_test-linux-x64 }}
+      plan: ${{ steps.plan.outputs.plan || '{"run_fast":true,"run_test_linux_x64":true}' }}
     steps:
       # The PR *base* is checked out: the wrapper, the verifier and the policy
       # all come from the base, so a PR cannot edit what judges it.
@@ -64,7 +63,7 @@ jobs:
   fast:
     name: fast
     needs: [verify]
-    if: needs.verify.outputs.skip_fast != 'true'
+    if: ${{ fromJSON(needs.verify.outputs.plan).run_fast }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -85,7 +84,7 @@ jobs:
   test-linux-x64:
     name: test-linux-x64
     needs: [verify]
-    if: needs.verify.outputs.skip_test-linux-x64 != 'true'
+    if: ${{ fromJSON(needs.verify.outputs.plan).run_test_linux_x64 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -100,14 +99,14 @@ jobs:
       - name: pytest
         run: python3 ci.py test
 
-  ci-ok:
+  ci-ok: # ci-plan: ci/ci_ok.py::CiOkPlan
     name: CI OK
     if: ${{ always() }}
     needs: [precheck, verify, fast, test-linux-x64]
     runs-on: ubuntu-24.04 # ci-lint: allow RUN-006 pool routing tracked in forge-ci/prooft#26 (PR #36)
     timeout-minutes: 5
     outputs:
-      sign: ${{ steps.gate.outputs.sign }}
+      plan: ${{ steps.gate.outputs.plan || '{"sign":false}' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -123,8 +122,8 @@ jobs:
 
   signed-attestations:
     name: signed-attestations
-    needs: [ci-ok, fast, test-linux-x64]
-    if: needs.ci-ok.outputs.sign == 'true'
+    needs: [ci-ok]
+    if: ${{ always() && !cancelled() && needs.ci-ok.result == 'success' && fromJSON(needs.ci-ok.outputs.plan).sign }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -182,7 +181,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: forge-ci/ci.yml
-          ref: 544ee39de9a9d6e0829668c8de6861ce845349c0
+          ref: 788865a5f41a6394bf3923ed4e38e2444c9b5be3
           path: .ci-lint
           persist-credentials: false
 
