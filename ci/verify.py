@@ -163,6 +163,8 @@ def prooft(*args: str) -> subprocess.CompletedProcess[str]:
         [sys.executable, "-I", "-c", boot, "-C", str(ROOT), *args],
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
 

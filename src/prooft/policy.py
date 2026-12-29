@@ -34,6 +34,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 import re
+import shlex
 from typing import cast
 
 from prooft.miniyaml import MiniYamlError, parse
@@ -160,7 +161,7 @@ class SurfacePolicy:
 
     @property
     def canonical_cmd(self) -> str:
-        return " ".join(self.cmd)
+        return shlex.join(self.cmd)
 
 
 @dataclass(frozen=True)

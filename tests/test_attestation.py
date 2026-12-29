@@ -2,10 +2,12 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
 import sys
 
 import pytest
 
+from prooft._env import EnvKey, child_env
 from prooft.attestation import Attestation, Trailers, append, strip
 from prooft.git import Commit
 from prooft.policy import Policy
@@ -57,16 +59,23 @@ CI_LINT = Path(__file__).resolve().parents[2] / "ci.yml"
 
 @pytest.mark.skipif(not (CI_LINT / "ci_lint" / "attestations.py").exists(), reason="no sibling ci.yml checkout")
 def test_stamp_is_byte_compatible_with_ci_lint() -> None:
-    sys.path.insert(0, str(CI_LINT))
-    try:
-        from ci_lint import attestations as ref  # pyright: ignore[reportMissingImports]  # noqa: PLC0415
-    finally:
-        sys.path.pop(0)
-    theirs = ref.GateAttestation(
-        "rust/all/fmt", TREE, PARENTS, "rust", "k", "run", 3, "linux-x86_64", 1_790_917_000
-    ).stamped()  # pyright: ignore[reportUnknownMemberType, reportUnknownVariableType]
+    snippet = (
+        "from ci_lint import attestations as ref; "
+        f"print(ref.GateAttestation('rust/all/fmt', {TREE!r}, {PARENTS!r}, "
+        "'rust', 'k', 'run', 3, 'linux-x86_64', 1_790_917_000).stamped().trailer())"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", snippet],
+        env=child_env({EnvKey.PYTHONPATH: str(CI_LINT)}),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=True,
+    )
     ours = make(secs=3, key="k")
-    assert ours.to_trailer() == theirs.trailer()  # pyright: ignore[reportUnknownMemberType]
+    assert ours.to_trailer() == proc.stdout.strip()
 
 
 POLICY = Policy.parse("version: 1\nlanes:\n  rust: {max-age-hours: 24}\ngates:\n  rust/all/fmt: {lane: rust}\n")

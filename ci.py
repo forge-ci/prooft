@@ -19,6 +19,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from pathlib import Path
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,7 +40,7 @@ FP_EXCLUDES = (".cache", ".git", ".venv", ".ci-lint", "dist", "__pycache__", ".p
 
 
 def sh(cmd: Sequence[str], *, timeout: int = 300) -> int:
-    print(f"$ {' '.join(cmd)}", flush=True)
+    print(f"$ {shlex.join(cmd)}", flush=True)
     return subprocess.run(list(cmd), cwd=ROOT, timeout=timeout, check=False).returncode
 
 
@@ -127,7 +128,13 @@ def _linter_checkout() -> Path:
     if not dest.exists():
         subprocess.run(["git", "clone", "-q", LINTER_REPO, str(dest)], timeout=120, check=True)
     head = subprocess.run(
-        ["git", "-C", str(dest), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=30, check=True
+        ["git", "-C", str(dest), "rev-parse", "HEAD"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        check=True,
     )
     if head.stdout.strip() != sha:
         subprocess.run(["git", "-C", str(dest), "fetch", "-q", "origin", sha], timeout=120, check=True)
@@ -152,7 +159,7 @@ def gate_precheck(_: list[str]) -> int:
         ".",
         "--local",
     ]
-    print(f"$ {' '.join(cmd)}", flush=True)
+    print(f"$ {shlex.join(cmd)}", flush=True)
     return subprocess.run(cmd, cwd=ROOT, env=env, timeout=180, check=False).returncode
 
 

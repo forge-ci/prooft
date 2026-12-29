@@ -589,7 +589,7 @@ provides-extras = ["sign", "remote"]
 [package.metadata.requires-dev]
 dev = [
     { name = "cryptography", specifier = ">=42" },
-    { name = "pyrighter", url = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl" },
+    { name = "pyrighter", url = "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-xdist", specifier = ">=3.6" },
     { name = "ruff", specifier = ">=0.14" },
@@ -813,13 +813,13 @@ wheels = [
 
 [[package]]
 name = "pyrighter"
-version = "0.3.0"
-source = { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl" }
+version = "0.4.0"
+source = { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl" }
 dependencies = [
     { name = "nodejs-wheel-binaries" },
 ]
 wheels = [
-    { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl", hash = "sha256:8cde38262837f45e35e9af9e5ab7dde501341b698aad6bd39c1b9df1f37b4a7f" },
+    { url = "https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl", hash = "sha256:0ff8e25438e455ed6241f42bc6bb9940983ea42232fe9aa401549b82e18e33c7" },
 ]
 
 [package.metadata]

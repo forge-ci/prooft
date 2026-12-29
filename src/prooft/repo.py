@@ -400,7 +400,16 @@ class Repo:
         before = self.commit()
         env = child_env({EnvKey.SOLDR_PORCELAIN: "1", EnvKey.CI: "true"})
         started = time.monotonic()
-        proc = subprocess.run(list(command), cwd=self.root, env=env, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            list(command),
+            cwd=self.root,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
         secs = int(time.monotonic() - started)
         sys.stderr.write(proc.stderr)
         if not same_content(before, self.commit()) or not self.git.is_clean():

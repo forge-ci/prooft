@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import time
 
@@ -67,7 +68,7 @@ def _fetch(repo: Repo, transport: Transport, timeout: float) -> bytes:
     except OSError as exc:
         raise RemoteRefused(f"the remote run failed: {exc}") from exc
     if code != 0:
-        raise RemoteRefused(f"`{' '.join(COMMAND)}` exited {code}")
+        raise RemoteRefused(f"`{shlex.join(COMMAND)}` exited {code}")
     try:
         return out.read_bytes()
     except OSError as exc:
