@@ -4,7 +4,7 @@
     ./ci.py --list              show gates
     ./ci.py fmt                 soldr lint python --check (ruff format)
     ./ci.py lint                soldr lint python --check (ruff check)
-    ./ci.py types               pyrighter (--baselinemode lock)
+    ./ci.py types               soldr lint python --check --only pyrighter
     ./ci.py test [pytest args]  pytest
     ./ci.py fix                 soldr lint python --fix
     ./ci.py precheck            ci-lint precheck at ci.toml's linter pin
@@ -77,21 +77,7 @@ def _run_soldr_python_lint(*, use_cache: bool) -> int:
 
     rc = _ensure_venv()
     if rc == 0:
-        rc = sh(
-            [
-                "soldr",
-                "lint",
-                "python",
-                "--check",
-                "--only",
-                "python: ruff format",
-                "--only",
-                "python: ruff check",
-            ],
-            timeout=120,
-        )
-    if rc == 0:
-        rc = gate_types([])
+        rc = sh(["soldr", "lint", "python", "--check"], timeout=120)
     if zccache is not None:
         _fp_mark(zccache, rc == 0)
     return rc
@@ -106,8 +92,7 @@ def gate_lint(_: list[str]) -> int:
 
 
 def gate_types(_: list[str]) -> int:
-    cmd = [*UV, "pyrighter", "--baselinemode", "lock", "--threads"]  # ci-lint: allow GEN-039 soldr#5777
-    return _ensure_venv() or sh(cmd, timeout=120)
+    return _ensure_venv() or sh(["soldr", "lint", "python", "--check", "--only", "pyrighter"], timeout=120)
 
 
 def gate_test(extra: list[str]) -> int:

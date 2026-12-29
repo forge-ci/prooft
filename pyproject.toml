@@ -76,3 +76,6 @@ reportImplicitOverride = false  # typing.override needs 3.12; the floor is 3.10
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.soldr.lint.pyrighter]
+with = ["pytest>=8", "sigstore>=4.0", "cryptography>=42"]
