@@ -129,9 +129,38 @@ def test_verify_skips_attested_head_judged_by_base(hub: FakeGitHub, tmp_path: Pa
     feature.git.run("push", "-q", "origin", "HEAD:refs/heads/feature-real")
 
     base = hub.clone("base")
-    env = {"EVENT_NAME": "pull_request", "BASE_SHA": base.commit().sha, "HEAD_SHA": feature.commit().sha}
+    env = {
+        "EVENT_NAME": "pull_request",
+        "BASE_SHA": base.commit().sha,
+        "HEAD_SHA": feature.commit().sha,
+        "FORK": "false",
+        "PR_AUTHOR_ASSOCIATION": "MEMBER",
+    }
     outputs = run_verify(base, env, tmp_path)
-    assert json.loads(outputs["plan"]) == {"run_fast": False, "run_test_linux_x64": False}
+    assert json.loads(outputs["plan"]) == {"run_fast": False, "run_test_linux_x64": True}
+    for untrusted in ({"FORK": "true"}, {"PR_AUTHOR_ASSOCIATION": "NONE"}):
+        outputs = run_verify(base, {**env, **untrusted}, tmp_path)
+        assert json.loads(outputs["plan"]) == {"run_fast": True, "run_test_linux_x64": True}
+
+
+def test_ci_ok_rejects_test_skip_even_with_legacy_test_receipt() -> None:
+    old: dict[str, dict[str, object]] = {
+        "verify": {"result": "success", "outputs": {"skip_test-linux-x64": "true"}},
+        "test-linux-x64": {"result": "skipped", "outputs": {}},
+    }
+    assert ci_ok.judge(old) == ["test-linux-x64: skipped"]
+
+
+def test_queue_only_credits_same_repository_writers() -> None:
+    def payload(association: str, repo: str) -> bytes:
+        head = {"repo": {"full_name": repo}, "sha": "a" * 40}
+        return json.dumps({"author_association": association, "head": head}).encode()
+
+    assert verify_script.parse_pr_head_sha(payload("MEMBER", "org/repo"), 1, "org/repo") == "a" * 40
+    with pytest.raises(ValueError):
+        verify_script.parse_pr_head_sha(payload("MEMBER", "fork/repo"), 1, "org/repo")
+    with pytest.raises(ValueError):
+        verify_script.parse_pr_head_sha(payload("NONE", "org/repo"), 1, "org/repo")
 
 
 def test_verify_push_event_skips_nothing(hub: FakeGitHub, tmp_path: Path) -> None:
@@ -147,6 +176,8 @@ def test_plan_from_prooft_report_fail_closed() -> None:
     assert verify_script.plan_from_prooft_report({"jobs": "invalid"}) == verify_script.VerifyPlan(
         run_fast=True, run_test_linux_x64=True
     )
+    conflict = {"jobs": [{"job": "ci.yml:fast", "skip": False}, {"job": "ci.yml:fast", "skip": True}]}
+    assert verify_script.plan_from_prooft_report(conflict) == verify_script.VerifyPlan.run_all()
     partial = {"jobs": [{"job": "ci.yml:fast", "skip": True}]}
     assert verify_script.plan_from_prooft_report(partial) == verify_script.VerifyPlan(
         run_fast=False, run_test_linux_x64=True
@@ -178,5 +209,6 @@ def test_python_lint_gates_follow_gate_020() -> None:
     policy = Policy.parse((ROOT / "ci-attestations.yml").read_text(encoding="utf-8"))
     assert sorted(path for path, gate in policy.gates.items() if gate.lane == "py-static") == checks
     assert sorted(policy.jobs["ci.yml:fast"]) == checks
+    assert "ci.yml:test-linux-x64" not in policy.jobs
     assert sorted(load("sign_attestations").CHECKS["py-static"]) == checks
     assert load("../ci").LANES["py-static"] == ("fmt", "lint", "types")

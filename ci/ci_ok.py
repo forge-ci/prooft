@@ -2,7 +2,7 @@
 # pyright: strict
 """`CI OK`: the one required check (stdlib only).
 
-Green when every job in ``needs`` succeeded, except that a job may be
+Green when every job in ``needs`` succeeded, except that the lint job may be
 ``skipped`` when -- and only when -- ``verify``'s typed JSON ``plan`` set
 ``run_<job>`` to ``false`` (or, during legacy base-checkout transition,
 emitted ``skip_<job>=true``). Any other skip, failure or cancellation is red.
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from enum import Enum
 import json
 from pathlib import Path
 import sys
@@ -29,22 +28,7 @@ if _SRC not in sys.path:
 from prooft import _env  # noqa: E402
 from prooft._env import EnvKey  # noqa: E402
 
-SKIPPABLE = ("fast", "test-linux-x64")
-
-
-class SkippableJob(Enum):
-    FAST = "fast"
-    TEST_LINUX_X64 = "test-linux-x64"
-
-
-_SKIPPABLE_BY_NAME: Mapping[str, SkippableJob] = {
-    "fast": SkippableJob.FAST,
-    "test-linux-x64": SkippableJob.TEST_LINUX_X64,
-}
-
-
-def parse_skippable_job(raw: str) -> SkippableJob | None:  # pyrighter: edge
-    return _SKIPPABLE_BY_NAME.get(raw)
+SIGNING_JOBS = ("fast", "test-linux-x64")
 
 
 class CiOkPlanWire(TypedDict):
@@ -67,7 +51,6 @@ class CiOkPlan:
 @dataclass(frozen=True)
 class DecodedVerifyPlan:
     run_fast: bool
-    run_test_linux_x64: bool
 
 
 @dataclass(frozen=True)
@@ -86,10 +69,8 @@ def parse_verify_plan(raw_plan: str) -> DecodedVerifyPlan | None:  # pyrighter: 
         return None
     plan_map = cast(Mapping[object, object], decoded)
     run_fast = plan_map.get("run_fast")
-    run_test = plan_map.get("run_test_linux_x64")
     return DecodedVerifyPlan(
         run_fast=run_fast if isinstance(run_fast, bool) else True,
-        run_test_linux_x64=run_test if isinstance(run_test, bool) else True,
     )
 
 
@@ -115,17 +96,14 @@ def _parse_needs(raw: object) -> dict[str, JobNeed]:
 
 
 def _is_verified_skip(job: str, verify_outputs: Mapping[str, str]) -> bool:
-    skippable = parse_skippable_job(job)
-    if skippable is None:
+    if job != "fast":
         return False
     raw_plan = verify_outputs.get("plan")
     if raw_plan is not None:
         plan = parse_verify_plan(raw_plan)
         if plan is None:
             return False
-        if skippable is SkippableJob.FAST:
-            return not plan.run_fast
-        return not plan.run_test_linux_x64
+        return not plan.run_fast
     return verify_outputs.get(f"skip_{job}") == "true"
 
 
@@ -149,7 +127,7 @@ def can_sign(needs: object, *, event_name: str, git_ref: str, repo_private: bool
     if problems or event_name != "push" or git_ref != "refs/heads/main" or repo_private:
         return False
     parsed = _parse_needs(needs)
-    return all(parsed.get(job) is not None and parsed[job].result == "success" for job in SKIPPABLE)
+    return all(parsed.get(job) is not None and parsed[job].result == "success" for job in SIGNING_JOBS)
 
 
 def _write_plan(plan: CiOkPlan) -> None:

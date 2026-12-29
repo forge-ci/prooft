@@ -2,7 +2,7 @@ name: ci
 
 # The only entry point. prooft dogfoods itself: `verify` reads the head's
 # Ci-Attestation trailers against the PR base's ci-attestations.yml and
-# emits skip_<job>; a job whose gates are all proven is skipped, and
+# emits a plan. Only a verified lint pass can skip fast, and
 # `CI OK` credits that skip only when `verify` said so.
 
 on:
@@ -53,6 +53,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || '' }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          PR_AUTHOR_ASSOCIATION: ${{ github.event.pull_request.author_association }}
           PR_TITLE: ${{ github.event.pull_request.title || '' }}
           FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           QUEUE_REF: ${{ github.event.merge_group.head_ref || '' }}
@@ -83,8 +84,6 @@ jobs:
 
   test-linux-x64:
     name: test-linux-x64
-    needs: [verify]
-    if: ${{ fromJSON(needs.verify.outputs.plan).run_test_linux_x64 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

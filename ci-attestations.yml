@@ -10,6 +10,7 @@ lanes:
     max-age-hours: 24
     # ruff format also checks Markdown code blocks, so *.md is a lint input
     inputs: ["src/**", "tests/**", "ci/**", ci.py, pyproject.toml, uv.lock, ".pyrighter/baseline.json", "**/*.md"]
+  # Sign hosted results on main (prooft#23). No job may skip on these receipts.
   tests:
     run: [python, ci.py, test]
     max-age-hours: 24
@@ -21,4 +22,3 @@ gates:
   python/linux-x64/test: {lane: tests}
 jobs:
   ci.yml:fast: [python/all/pyrighter, python/all/ruff-check, python/all/ruff-format]
-  ci.yml:test-linux-x64: [python/linux-x64/test]

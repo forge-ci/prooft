@@ -42,7 +42,7 @@ from prooft._env import EnvKey  # noqa: E402
 
 QUEUE_PR = re.compile(r"/pr-(?P<number>\d+)-[0-9a-f]{40}$")
 _JOB_FAST = "ci.yml:fast"
-_JOB_TEST_LINUX_X64 = "ci.yml:test-linux-x64"
+_WRITERS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 
 
 class VerifyEvent(Enum):
@@ -102,11 +102,11 @@ def plan_from_prooft_report(payload: object) -> VerifyPlan:
         job_name = item_map.get("job")
         skip_val = item_map.get("skip")
         if isinstance(job_name, str) and isinstance(skip_val, bool):
+            if job_name in skip_by_job:
+                return VerifyPlan.run_all()
             skip_by_job[job_name] = skip_val
-    return VerifyPlan(
-        run_fast=not skip_by_job.get(_JOB_FAST, False),
-        run_test_linux_x64=not skip_by_job.get(_JOB_TEST_LINUX_X64, False),
-    )
+    skip_fast = skip_by_job.get(_JOB_FAST, False)
+    return VerifyPlan(run_fast=not skip_fast, run_test_linux_x64=True)
 
 
 def parse_prooft_report(raw_json: str) -> VerifyPlan:  # pyrighter: edge
@@ -114,11 +114,18 @@ def parse_prooft_report(raw_json: str) -> VerifyPlan:  # pyrighter: edge
     return plan_from_prooft_report(report)
 
 
-def parse_pr_head_sha(raw_json: bytes, number: int) -> str:  # pyrighter: edge
+def parse_pr_head_sha(raw_json: bytes, number: int, repository: str) -> str:  # pyrighter: edge
     body: object = json.loads(raw_json)
     if not isinstance(body, Mapping):
         raise ValueError(f"PR #{number} returned non-object response")
-    head = cast(Mapping[object, object], body).get("head")
+    pr = cast(Mapping[object, object], body)
+    association = pr.get("author_association")
+    if not isinstance(association, str) or association not in _WRITERS:
+        raise ValueError(f"PR #{number} has no trusted writer association")
+    head = pr.get("head")
+    repo = cast(Mapping[object, object], head).get("repo") if isinstance(head, Mapping) else None
+    if not isinstance(repo, Mapping) or cast(Mapping[object, object], repo).get("full_name") != repository:
+        raise ValueError(f"PR #{number} is not from this repository")
     sha = cast(Mapping[object, object], head).get("sha") if isinstance(head, Mapping) else None
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise ValueError(f"PR #{number} has no head sha")
@@ -152,7 +159,7 @@ def pr_head_sha(repository: str, number: int, token: str) -> str:
     )
     with urllib.request.urlopen(request, timeout=20) as response:
         payload = response.read()
-    return parse_pr_head_sha(payload, number)
+    return parse_pr_head_sha(payload, number, repository)
 
 
 def prooft(*args: str) -> subprocess.CompletedProcess[str]:
@@ -188,8 +195,10 @@ def _emit_from_prooft(*args: str) -> int:
 
 
 def pull_request(base: str, head: str) -> int:
-    if _env.flag(EnvKey.FORK):
+    if _env.flag(EnvKey.FORK, default=True):
         return run_all("fork PRs always run remotely")
+    if _env.get_str_or(EnvKey.PR_AUTHOR_ASSOCIATION) not in _WRITERS:
+        return run_all("PR has no trusted writer association")
     if not fetch(head):
         return run_all(f"could not fetch head {head[:12]}")
     title = _env.get_str_or(EnvKey.PR_TITLE)
