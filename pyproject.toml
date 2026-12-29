@@ -31,7 +31,7 @@ dev = [
   "pytest>=8",
   "pytest-xdist>=3.6",
   "ruff>=0.14",
-  "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.3.0/pyrighter-0.3.0-py3-none-any.whl",
+  "pyrighter @ https://github.com/forge-ci/pyrighter/releases/download/v0.4.0/pyrighter-0.4.0-py3-none-any.whl",
   "sigstore>=4.0",
   "cryptography>=42",
 ]

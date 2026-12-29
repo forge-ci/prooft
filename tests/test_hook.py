@@ -76,6 +76,8 @@ def test_installed_hook_blocks_a_real_git_push(dev: Repo) -> None:
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert refused.returncode != 0
@@ -88,6 +90,8 @@ def test_installed_hook_blocks_a_real_git_push(dev: Repo) -> None:
         env=env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     assert allowed.returncode == 0, allowed.stderr

@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+import shlex
 import subprocess
 import tempfile
 
@@ -34,10 +35,12 @@ class Git:
             input=input_text,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
         )
         if proc.returncode != 0:
-            raise GitError(f"git {' '.join(args)}: {proc.stderr.strip() or proc.stdout.strip()}")
+            raise GitError(f"git {shlex.join(args)}: {proc.stderr.strip() or proc.stdout.strip()}")
         return proc.stdout
 
     def commit(self, rev: str = "HEAD") -> Commit:

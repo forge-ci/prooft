@@ -28,6 +28,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import time
@@ -299,6 +300,8 @@ def _pr(repo: Repo, step: Step, branch: str, remote: str) -> str:
         cwd=repo.root,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
     if found.returncode == 0 and found.stdout.strip():
@@ -325,7 +328,7 @@ def run(repo: Repo, opts: Options, *, out: TextIO | None = None) -> int:
         print(NO_LINT_WARNING, file=sys.stderr, flush=True)
     if opts.dry_run:
         for step in steps:
-            say(f"would run {step.stage}{' ' + step.lane if step.lane else ''}: {' '.join(step.argv)}")
+            say(f"would run {step.stage}{' ' + step.lane if step.lane else ''}: {shlex.join(step.argv)}")
         return 0
     if opts.push and not repo.git.is_clean():
         raise Refused("working tree is dirty: commit first, prooft attests commits")

@@ -2,7 +2,7 @@
 # Nothing here generates YAML: it bounds what the workflows may do.
 schema  = 3
 profile = "github-action"   # nearest non-Rust profile: ci.yml has no pure-Python profile yet (docs/RETROSPECTIVE.md)
-linter  = "forge-ci/ci.yml@788865a5f41a6394bf3923ed4e38e2444c9b5be3"
+linter  = "forge-ci/ci.yml@80df3bd5d81d5c3ccf9a825f33eeaa7e55e65ba6"
 
 [platforms]
 linux-x64 = { target = "x86_64-unknown-linux-gnu", runs-on = "ubuntu-24.04", group = "linux" }
