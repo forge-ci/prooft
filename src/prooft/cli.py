@@ -16,7 +16,7 @@
     prooft plan --base REV [--head REV] [--title T] [--fork] [--github-output]
     prooft queue --pr-head REV --queue-head REV --base REV [--ledger DIR|github]
     prooft lanes                     list lanes and the gates each proves
-    prooft soldr [--host T] [-- CMD]  run soldr lint (porcelain); stamp the Rust gates whose steps passed
+    prooft soldr [--host T] [-- CMD]  run soldr lint (porcelain); stamp the Rust and Python gates whose steps passed
     prooft emit [REV] [-o FILE]      REV's valid attestations as a JSON bundle
     prooft apply FILE|-              stamp HEAD with the bundle entries valid for HEAD
     prooft hook install [--force]    install the pre-push hook
@@ -632,7 +632,7 @@ def _parser() -> argparse.ArgumentParser:
 
     sub.add_parser("lanes", help="list lanes and their gates")
 
-    p_soldr = sub.add_parser("soldr", help="run soldr lint (porcelain) and stamp the Rust gates it proved")
+    p_soldr = sub.add_parser("soldr", help="run soldr lint (porcelain) and stamp the Rust and Python gates it proved")
     p_soldr.add_argument("--host", help="host triple for host-only steps (default: detected)")
     p_soldr.add_argument("cmd", nargs=argparse.REMAINDER, help="default: soldr lint rust --check")
 
