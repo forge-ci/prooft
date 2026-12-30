@@ -182,6 +182,30 @@ def test_python_lint_gates_follow_gate_020() -> None:
     assert load("../ci").LANES["py-static"] == ("fmt", "lint", "types")
 
 
+@pytest.mark.parametrize("asset", ["pytest/assets/logo.png", "src/pytest"])
+def test_ruff_import_discovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], asset: str
+) -> None:
+    """#55: even an empty source directory can turn pytest into a first-party import."""
+    runner = load("../ci")
+    root = tmp_path / "project"
+    (root / "tests").mkdir(parents=True)
+    shutil.copy(ROOT / "pyproject.toml", root)
+    shutil.copy(Path(__file__), root / "tests")
+    monkeypatch.setattr(runner, "ROOT", root)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    assert runner.main(["lint"]) == 0
+    path = root / asset
+    if path.suffix:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"asset")
+    else:
+        path.mkdir(parents=True)
+    assert runner.main(["lint"]) != 0
+    out, err = capfd.readouterr()
+    assert "I001" in out + err
+
+
 @pytest.mark.parametrize("ci", ["true", "false"])
 def test_soldr_lint_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: str) -> None:
     """#55: warm Ruff state must not stand in for lane evidence."""

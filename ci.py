@@ -63,6 +63,9 @@ def _ruff_cache() -> Path:
     ignored = {".git", ".venv", ".ci-lint", "__pycache__", ".pytest_cache", ".ruff_cache", ".cache", "dist"}
     for parent, dirs, files in os.walk(ROOT):
         dirs[:] = sorted(set(dirs) - ignored)
+        # Even empty directories can affect Ruff's first-party import discovery.
+        for directory in dirs:
+            key.update(os.fsencode((Path(parent) / directory).relative_to(ROOT)) + b"/\0")
         for name in sorted(files):
             path = Path(parent) / name
             if path.is_symlink():

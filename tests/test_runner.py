@@ -151,6 +151,39 @@ def test_an_attested_lane_is_not_rerun(repo: Repo) -> None:
     assert order(repo) == ["lint"]
 
 
+@pytest.mark.parametrize(
+    "path",
+    [
+        "ruff.toml",
+        ".gitignore",
+        "probe.py",
+        "docs/probe.ipynb",
+        "pytest/assets/logo.png",
+        "pytest/README",
+        "docs/env.json",
+        "ci-attestations.yml",
+    ],
+)
+def test_project_proof_rejects_changed_tree(dev: Repo, path: str) -> None:
+    """#55: run the project policy with a recording gate and preserve trailers across an amend."""
+    policy = Path(__file__).resolve().parents[1] / "ci-attestations.yml"
+    (dev.root / "ci.py").write_text(CHECK, encoding="utf-8")
+    commit(dev, "ci-attestations.yml", policy.read_text(encoding="utf-8"), "project gates")
+    opts = runner.Options(test=True)
+    go(dev, opts)
+    go(dev, opts)
+    assert order(dev) == ["fmt", "test"]
+
+    changed = dev.root / path
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    with changed.open("ab") as stream:
+        stream.write(b"\n")
+    dev.git.run("add", "-A")
+    dev.git.run("commit", "--amend", "--no-edit")
+    go(dev, opts)
+    assert order(dev) == ["fmt", "test", "fmt", "test"]
+
+
 @pytest.mark.parametrize("exit_code", [0, 17])
 def test_soldr_aggregate_gate_uses_the_lane_exit_code(
     repo: Repo, monkeypatch: pytest.MonkeyPatch, exit_code: int
