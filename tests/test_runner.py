@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -321,3 +322,34 @@ def test_push_refuses_when_head_bytes_moved_after_the_lanes(repo: Repo) -> None:
 )
 def test_gh_repo_reads_the_pushed_remote(url: str, want: str | None) -> None:
     assert runner.gh_repo(url) == want
+
+
+@pytest.mark.parametrize("suffix", ["", ", --check"])
+def test_direct_soldr_python_stamps_log_evidence_once(repo: Repo, monkeypatch: pytest.MonkeyPatch, suffix: str) -> None:
+    gates = ["python/all/ruff-format", "python/all/ruff-check", "python/all/pyrighter"]
+    commit(
+        repo,
+        "ci-attestations.yml",
+        f"version: 1\nlanes:\n  py-static:\n    stage: lint\n    run: [soldr, lint, python{suffix}]\ngates:\n"
+        + "".join(f"  {gate}: {{lane: py-static}}\n" for gate in gates),
+        "direct Python lane",
+    )
+    bin_dir = repo.root / ".git"
+    log = bin_dir / "lint.log"
+    log.write_text(
+        "# --- step python: ruff format: uv run ruff format --check . ---\n"
+        "# --- step python: ruff check: uv run ruff check --extend-select I . ---\n"
+        "# --- step uv run --no-project --python 3.13 --with https://example.org/pyrighter.whl "
+        "pyrighter --threads 4 --baselinemode lock: /bin/uv run ... ---\n"
+    )
+    output = json.dumps({"schema_version": 2, "status": "ok", "exit_code": 0, "log_path": str(log)})
+    soldr = bin_dir / "soldr"
+    soldr.write_text(f"#!{sys.executable}\nprint({output!r})\n", encoding="utf-8")
+    soldr.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir), prepend=os.pathsep)
+    assert go(repo) == 0
+    assert repo.verify().ok(*gates)
+    head = repo.commit().sha
+    assert go(repo) == 0
+    assert repo.commit().sha == head
+    assert repo.git.run("log", "-1", "--format=%B").count("Ci-Attestation:") == 3

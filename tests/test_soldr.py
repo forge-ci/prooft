@@ -96,3 +96,19 @@ def test_schema2_success_line_reads_steps_from_the_log(tmp_path: Path) -> None:
     assert [(s.name, s.ok) for s in parse_report(line)] == [("fmt", True), (f"clippy --target {WIN}", True)]
     failed = json.dumps({"exit_code": 1, "status": "error", "log_path": str(log)})
     assert parse_report(failed) == ()
+
+
+def test_python_partial_steps_require_actual_success() -> None:
+    declared = {"python/all/ruff-check", "python/all/pyrighter", "rust/all/fmt"}
+    output = report(
+        ("fmt", True),
+        ("python: ruff format", True),
+        ("python: ruff check", False),
+        ("uv run --with pyrighter echo pyrighter", True),
+        ("python: pyrighter", True),
+    )
+    assert proven_gates(output, HOST, declared) == ("rust/all/fmt", "python/all/pyrighter")
+    skipped = '{"steps":[{"name":"python: ruff check","skipped":true,"ok":true}]}'
+    assert proven_gates(skipped, HOST, declared) == ()
+    for command in ("uv run echo pyrighter", "uv run pyrighter --help", "uv run --with pyrighter true"):
+        assert proven_gates(report((command, True)), HOST, declared) == ()
