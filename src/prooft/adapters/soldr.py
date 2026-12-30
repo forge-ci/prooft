@@ -1,4 +1,4 @@
-"""soldr adapter: one ``soldr lint`` run -> the Rust gates it proved.
+"""soldr adapter: one ``soldr lint`` run -> the Rust and Python gates it proved.
 
 ``SOLDR_PORCELAIN=1 soldr lint rust`` prints one JSON summary line. On failure it
 lists ``steps``; on success (schema 2) it drops them and the step names are read
@@ -18,7 +18,8 @@ Step names map to gate paths:
     dylint --target <T>      -> rust/<T>/dylint
 
 Only steps with ``ok: true`` count, and only gates the policy declares are
-stamped. Other steps (repo ``extra`` commands, unknown names) are ignored:
+stamped. Python steps include Ruff check, format and the configured type checker.
+Other steps (repo ``extra`` commands, unknown names) are ignored:
 omission means CI runs them.
 """
 
@@ -38,7 +39,7 @@ class Step:
     ok: bool
 
 
-_LOG_STEP = re.compile(r"^# --- step (?P<name>.+?): .* ---$")
+_LOG_STEP = re.compile(r"^# --- step (?P<name>(?:python: )?.+?): .* ---$")
 
 
 def _last_report(output: str) -> dict[str, object] | None:
@@ -78,7 +79,7 @@ def parse_report(output: str) -> tuple[Step, ...]:
         steps: list[Step] = []
         for raw in raw_steps:  # pyright: ignore[reportUnknownVariableType]
             if isinstance(raw, dict) and isinstance(raw.get("name"), str):  # pyright: ignore[reportUnknownMemberType]
-                steps.append(Step(str(raw["name"]), raw.get("ok") is True))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
+                steps.append(Step(str(raw["name"]), raw.get("ok") is True and not raw.get("skipped", False)))  # pyright: ignore[reportUnknownArgumentType, reportUnknownMemberType]
         return tuple(steps)
     log_path = report.get("log_path")
     if report.get("exit_code") == 0 and report.get("status") == "ok" and isinstance(log_path, str):
@@ -86,7 +87,37 @@ def parse_report(output: str) -> tuple[Step, ...]:
     return ()
 
 
+def _pyrighter_extra(step: str) -> bool:
+    """Recognize the configured tool position, never a package name or an argument."""
+    words = step.split()
+    if words[:2] != ["uv", "run"]:
+        return False
+    args = iter(words[2:])
+    for word in args:
+        if word in ("--with", "--python"):
+            next(args, None)
+        elif word not in ("--no-project", "--frozen", "--isolated"):
+            if word != "pyrighter":
+                return False
+            for option in args:
+                value = next(args, "")
+                if option == "--threads" and value.isdecimal():
+                    continue
+                if option != "--baselinemode" or value != "lock":
+                    return False
+            return True
+    return False
+
+
 def gate_for(step: str, host: str) -> str | None:
+    if step == "python: ruff check":
+        return "python/all/ruff-check"
+    if step == "python: ruff format":
+        return "python/all/ruff-format"
+    if step == "python: basedpyright":
+        return "python/all/basedpyright"
+    if step == "python: pyrighter" or _pyrighter_extra(step):
+        return "python/all/pyrighter"
     match = _STEP.match(step.strip())
     if not match:
         return None

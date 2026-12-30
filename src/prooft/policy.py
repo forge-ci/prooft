@@ -46,7 +46,7 @@ FIDELITIES = ("native", "vm", "emulation")
 STAGES = ("lint", "test")
 #: Checks that make a lane a lint lane when it declares no ``stage``.
 LINT_CHECKS = frozenset({"fmt", "lint", "clippy", "dylint", "types", "check", "static"})
-#: ``run: soldr`` runs ``soldr lint`` in porcelain mode and stamps the Rust gates it proved.
+#: ``run: soldr`` runs ``soldr lint`` in porcelain mode and stamps the Rust and Python gates it proved.
 SOLDR_RUN = ("soldr", "lint")
 MODES = ("shadow", "enforce")  # shadow: an unattested push warns; enforce: the pre-push hook refuses it
 

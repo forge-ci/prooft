@@ -385,7 +385,7 @@ class Repo:
     def soldr(
         self, command: Sequence[str] = ("soldr", "lint", "rust", "--check"), *, host: str | None = None
     ) -> SoldrRun:
-        """Run ``soldr lint`` in porcelain mode, then stamp the declared Rust gates whose steps passed.
+        """Run ``soldr lint`` in porcelain mode, then stamp the declared Rust and Python gates whose steps passed.
 
         Like ``LaneRun.run`` it refuses a dirty tree and a run that changes
         tracked files. A failing step stamps nothing for itself; the steps
