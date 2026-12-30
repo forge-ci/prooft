@@ -42,6 +42,8 @@ build-backend = "uv_build"
 
 # ── lint: ruff (black-compatible formatter + isort) ─────────────────────────
 [tool.ruff]
+# Classify imports from the explicit package list, independent of local directories.
+src = []
 line-length = 120
 target-version = "py310"
 
@@ -52,7 +54,8 @@ select = ["E", "W", "F", "I", "B", "UP", "C90", "C901", "PL", "A", "SIM", "RUF",
 ignore = ["PLR2004", "PLR0911", "PLR0912", "PLR0913", "PLR0915"]  # C90 bounds complexity instead
 
 [tool.ruff.lint.isort]
-known-first-party = ["prooft"]
+known-first-party = ["prooft", "tests"]
+detect-same-package = false
 force-sort-within-sections = true
 
 [tool.ruff.lint.mccabe]
