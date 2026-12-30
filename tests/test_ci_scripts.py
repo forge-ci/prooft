@@ -180,3 +180,78 @@ def test_python_lint_gates_follow_gate_020() -> None:
     assert sorted(policy.jobs["ci.yml:fast"]) == checks
     assert sorted(load("sign_attestations").CHECKS["py-static"]) == checks
     assert load("../ci").LANES["py-static"] == ("fmt", "lint", "types")
+
+
+@pytest.mark.parametrize("ci", ["true", "false"])
+def test_soldr_lint_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: str) -> None:
+    """#55: warm Ruff state must not stand in for lane evidence."""
+    runner = load("../ci")
+    root = tmp_path / "project"
+    root.mkdir()
+    (root / ".venv").mkdir()
+    (root / "pyproject.toml").write_text('[project]\nname = "probe"\nversion = "1"\n[tool.ruff]\n')
+    source = root / "probe.py"
+    source.write_text("answer = 42\n")
+    stamp = source.stat().st_mtime_ns
+    (root / ".cache").mkdir()
+    (root / ".cache/soldr-lint-fp.json").write_text('{"success":true}')
+    job = tmp_path / "job"
+    job.mkdir()
+    monkeypatch.setenv("CI", ci)
+    monkeypatch.setenv("RUNNER_TEMP", str(job))
+    monkeypatch.setenv("RUFF_CACHE_DIR", str(root / ".ruff_cache"))
+    monkeypatch.setattr(runner, "ROOT", root)
+    types: list[list[str]] = []
+
+    def record_types(args: list[str]) -> int:
+        types.append(args)
+        return 0
+
+    monkeypatch.setattr(runner, "gate_types", record_types)
+
+    def entries() -> dict[Path, int]:
+        return {p: p.stat().st_mtime_ns for p in job.rglob("*") if p.is_file() and p.name.isdecimal()}
+
+    gates = ["fmt", "lint", "types"]
+    assert runner.main(gates) == 0
+    cold = entries()
+    assert cold
+    assert runner.main(gates) == 0
+    assert entries() == cold
+    assert types == [[], []]
+    assert not (root / ".ruff_cache").exists()
+    source.write_text("import math\n")
+    os.utime(source, ns=(stamp, stamp))
+    assert runner.main(gates) != 0
+    assert types == [[], []]
+
+
+def test_ruff_cache_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = load("../ci")
+    root = tmp_path / "project"
+    root.mkdir()
+    monkeypatch.setattr(runner, "ROOT", root)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path / "job"))
+    version = b"soldr 1"
+
+    def soldr_version(cmd: list[str], **_kwargs: object) -> bytes:
+        assert cmd == ["soldr", "--version"]
+        return version
+
+    monkeypatch.setattr(subprocess, "check_output", soldr_version)
+    initial = runner._ruff_cache()
+    for name in (".cache", "dist"):
+        (root / name).mkdir()
+        (root / name / "artifact").write_text("generated")
+    assert runner._ruff_cache() == initial
+    for name in ("pyproject.toml", "uv.lock", ".gitignore", "notes.md", "probe.pyi", "data.ipynb"):
+        path = root / name
+        path.write_text("changed")
+        assert runner._ruff_cache() != initial
+        path.rename(tmp_path / name)
+        assert runner._ruff_cache() == initial
+    version = b"soldr 2"
+    assert runner._ruff_cache() != initial
+    monkeypatch.setenv("RUNNER_TEMP", str(root))
+    with pytest.raises(ValueError, match="outside"):
+        runner._ruff_cache()

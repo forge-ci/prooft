@@ -96,6 +96,9 @@ jobs:
         with:
           save-cache: false
 
+      - name: Set up soldr for lint cache regression tests
+        uses: ./.github/actions/soldr
+
       - name: pytest
         run: python3 ci.py test
 
