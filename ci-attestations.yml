@@ -7,7 +7,7 @@ lanes:
   # this policy and docs/env.json and exercise Ruff on the project config.
   py-static:
     stage: lint
-    run: [python, ci.py, fmt, lint, types]
+    run: [python, ci.py, static]
     max-age-hours: 24
   tests:
     run: [python, ci.py, test]

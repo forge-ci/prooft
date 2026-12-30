@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import sys
 
 import pytest
@@ -145,6 +146,29 @@ def test_a_lint_failure_stops_before_the_tests(repo: Repo) -> None:
     assert runner.check_build(repo) == (False, runner.BUILD_REFUSED)
 
 
+@pytest.mark.parametrize("directory", ["dist", "widgets", "src/widgets"])
+def test_project_lint_proves_committed_imports(dev: Repo, directory: str, capfd: pytest.CaptureFixture[str]) -> None:
+    """An ignored, untracked or empty directory must not make bad committed imports pass."""
+    project = Path(__file__).resolve().parents[1]
+    for name in ("ci.py", "pyproject.toml", "uv.lock", ".gitignore", "ci-attestations.yml", "README.md"):
+        shutil.copy(project / name, dev.root)
+    for name in ("src", "ci", "tests", ".pyrighter"):
+        shutil.copytree(project / name, dev.root / name, ignore=shutil.ignore_patterns("__pycache__"))
+    module = Path(directory).name
+    source = f"import pytest\n\nimport {module}\n\nprint(pytest, {module})\n"
+    head = commit(dev, "probe.py", source, "imports fail in clean checkout")
+    local = dev.root / directory
+    local.mkdir()
+    if directory != "src/widgets":
+        (local / "README").write_text("local")
+    assert dev.git.is_clean()
+    with pytest.raises(LaneFailed):
+        go(dev)
+    out, err = capfd.readouterr()
+    assert "I001" in out + err
+    assert dev.commit().sha == head
+
+
 def test_an_attested_lane_is_not_rerun(repo: Repo) -> None:
     go(repo)
     go(repo)
@@ -172,7 +196,7 @@ def test_project_proof_rejects_changed_tree(dev: Repo, path: str) -> None:
     opts = runner.Options(test=True)
     go(dev, opts)
     go(dev, opts)
-    assert order(dev) == ["fmt", "test"]
+    assert order(dev) == ["static", "test"]
 
     changed = dev.root / path
     changed.parent.mkdir(parents=True, exist_ok=True)
@@ -181,7 +205,7 @@ def test_project_proof_rejects_changed_tree(dev: Repo, path: str) -> None:
     dev.git.run("add", "-A")
     dev.git.run("commit", "--amend", "--no-edit")
     go(dev, opts)
-    assert order(dev) == ["fmt", "test", "fmt", "test"]
+    assert order(dev) == ["static", "test", "static", "test"]
 
 
 @pytest.mark.parametrize("exit_code", [0, 17])

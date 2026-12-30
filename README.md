@@ -398,6 +398,13 @@ reuse an attestation. Ruff can classify an import as first-party because
 of a directory containing only assets. Tests also consume the policy and
 environment catalog. Rebases that change the parents rerun the gates.
 
+For a clean tracked tree, the runner, `./push` and `./ci.py attest py-static`
+run `./ci.py static` in a temporary local clone with its own frozen environment.
+An ignored `dist/`, untracked files or empty directories cannot make a
+committed import pass there. A reused proof covers the commit. Use
+`./ci.py fmt lint types` to check the working directory, including local
+import paths. The runner checks dirty tracked edits in place without stamping.
+
 The setup actions' `save-cache: false` and `ci.toml` cache budgets control
 cross-run storage. The runner still orders lint before tests so a failed
 lint stops publication. It leaves worker counts and Rust frontend selection
