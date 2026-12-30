@@ -60,8 +60,9 @@ def _ruff_cache() -> Path:
         base = Path.home() / ".cache"
     version = subprocess.check_output(["soldr", "--version"], cwd=ROOT, timeout=30)
     key = hashlib.sha256(version)
+    ignored = {".git", ".venv", ".ci-lint", "__pycache__", ".pytest_cache", ".ruff_cache", ".cache", "dist"}
     for parent, dirs, files in os.walk(ROOT):
-        dirs[:] = sorted(set(dirs) - {".git", ".venv", ".ci-lint", "__pycache__", ".pytest_cache", ".ruff_cache"})
+        dirs[:] = sorted(set(dirs) - ignored)
         for name in sorted(files):
             path = Path(parent) / name
             if path.is_symlink():

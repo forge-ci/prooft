@@ -240,6 +240,10 @@ def test_ruff_cache_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(subprocess, "check_output", soldr_version)
     initial = runner._ruff_cache()
+    for name in (".cache", "dist"):
+        (root / name).mkdir()
+        (root / name / "artifact").write_text("generated")
+    assert runner._ruff_cache() == initial
     for name in ("pyproject.toml", "uv.lock", ".gitignore", "notes.md", "probe.pyi", "data.ipynb"):
         path = root / name
         path.write_text("changed")
