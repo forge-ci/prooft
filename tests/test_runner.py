@@ -169,6 +169,16 @@ def test_project_lint_proves_committed_imports(dev: Repo, directory: str, capfd:
     assert dev.commit().sha == head
 
 
+@pytest.mark.parametrize("reuse", [False, True])
+def test_untracked_code_gets_no_build_credit(repo: Repo, reuse: bool) -> None:
+    if reuse:
+        go(repo)
+    (repo.root / "untracked.py").write_text("invalid python")
+    go(repo)
+    assert order(repo) == ["lint"]
+    assert runner.check_build(repo) == (False, runner.BUILD_REFUSED)
+
+
 def test_an_attested_lane_is_not_rerun(repo: Repo) -> None:
     go(repo)
     go(repo)
