@@ -377,11 +377,26 @@ fork, title tag, policy edit, forged pass, queue credit and queue rerun.
 ## Development
 
 ```console
-./install      # uv sync + dev tools
-./test         # pytest
-./lint         # ruff format --check (black style), ruff check (isort, ...), pyrighter
-./lint --fix
+uv sync --frozen
+./ci.py test             # pytest with automatic worker selection
+./ci.py fmt lint types   # Soldr Ruff checks and threaded pyrighter
+./ci.py fix
 ```
+
+Install Soldr for both lint and the real cache regression tests. The individual
+Python gates, `all`, `clud pr-check`, `attest py-static` and `./push` use the same
+lint commands. Each static run executes Soldr and pyrighter. Ruff reuses its
+versioned, configuration-specific results under `RUNNER_TEMP` in Actions,
+a private process directory in other CI without that variable, or
+`~/.cache/prooft-ruff` locally. Changing workspace contents or the Soldr
+version selects a different directory even if timestamps were restored.
+Checkout success markers cannot grant a pass.
+
+The setup actions' `save-cache: false` and `ci.toml` cache budgets control
+cross-run storage. The runner still orders lint before tests so a failed
+lint stops publication. It leaves worker counts and Rust frontend selection
+to the tools, including Soldr's Dylint compatibility policy. Remote proof
+requests retain `--remote-only` because they require signed worker evidence.
 
 ## Status
 

@@ -17,12 +17,15 @@ Lanes (see ci-attestations.yml): ``py-static`` = fmt + lint + types, ``tests`` =
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import cache
+import hashlib
+import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parent
 _SRC = str(ROOT / "src")
@@ -34,29 +37,55 @@ from prooft._env import EnvKey  # noqa: E402
 
 UV = ["uv", "run", "--frozen"]
 LINTER_REPO = "https://github.com/forge-ci/ci.yml"
-FP_CACHE_FILE = ROOT / ".cache" / "soldr-lint-fp.json"
-FP_EXTENSIONS = ("py", "pyi", "toml", "md", "json")
-FP_EXCLUDES = (".cache", ".git", ".venv", ".ci-lint", "dist", "__pycache__", ".pytest_cache", ".ruff_cache")
+
+
+@cache
+def _job_temp() -> tempfile.TemporaryDirectory[str]:
+    """Keep an isolated directory alive for CI runners without RUNNER_TEMP."""
+    return tempfile.TemporaryDirectory(prefix="prooft-")
+
+
+def _ruff_cache() -> Path:
+    """Namespace Soldr's native Ruff cache by content, even for restored mtimes.
+
+    Ruff additionally keys on its own version and resolved settings. Never
+    accept a checkout cache or a cached exit status as proof of a gate.
+    """
+    temp = _env.get_str(EnvKey.RUNNER_TEMP)
+    if temp:
+        base = Path(temp)
+    elif _env.flag(EnvKey.CI):
+        base = Path(_job_temp().name)
+    else:
+        base = Path.home() / ".cache"
+    version = subprocess.check_output(["soldr", "--version"], cwd=ROOT, timeout=30)
+    key = hashlib.sha256(version)
+    for parent, dirs, files in os.walk(ROOT):
+        dirs[:] = sorted(set(dirs) - {".git", ".venv", ".ci-lint", "__pycache__", ".pytest_cache", ".ruff_cache"})
+        for name in sorted(files):
+            path = Path(parent) / name
+            if path.is_symlink():
+                # Don't read arbitrary symlink targets to construct a cache key.
+                key.update(os.urandom(32))
+            elif path.is_file():
+                key.update(os.fsencode(path.relative_to(ROOT)) + b"\0")
+                digest = hashlib.sha256()
+                with path.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(65536), b""):
+                        digest.update(chunk)
+                key.update(digest.digest())
+    directory = (base / "prooft-ruff" / key.hexdigest()).resolve()
+    if directory.is_relative_to(ROOT):
+        raise ValueError("Ruff cache must be outside the checkout")
+    return directory
 
 
 def sh(cmd: Sequence[str], *, timeout: int = 300) -> int:
     print(f"$ {shlex.join(cmd)}", flush=True)
-    return subprocess.run(list(cmd), cwd=ROOT, timeout=timeout, check=False).returncode
-
-
-def _fp_check(zccache: str) -> int:
-    FP_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [zccache, "fp", "--cache-file", str(FP_CACHE_FILE), "check", "--root", str(ROOT)]
-    for ext in FP_EXTENSIONS:
-        cmd.extend(["--ext", ext])
-    for exc in FP_EXCLUDES:
-        cmd.extend(["--exclude", exc])
-    return subprocess.run(cmd, cwd=ROOT, timeout=30, check=False).returncode
-
-
-def _fp_mark(zccache: str, ok: bool) -> None:
-    verb = "mark-success" if ok else "mark-failure"
-    subprocess.run([zccache, "fp", "--cache-file", str(FP_CACHE_FILE), verb], cwd=ROOT, timeout=30, check=False)
+    env = None
+    if cmd[:3] == ["soldr", "lint", "python"]:
+        env = _env.child_env({EnvKey.RUFF_CACHE_DIR: str(_ruff_cache())})
+    return subprocess.run(list(cmd), cwd=ROOT, env=env, timeout=timeout, check=False).returncode
 
 
 def _ensure_venv() -> int:
@@ -65,16 +94,7 @@ def _ensure_venv() -> int:
     return sh(["uv", "sync", "--frozen"], timeout=300)
 
 
-def _run_soldr_python_lint(*, use_cache: bool) -> int:
-    zccache = shutil.which("zccache") if use_cache and not _env.flag(EnvKey.CI) else None
-    if zccache is not None:
-        fp_rc = _fp_check(zccache)
-        if fp_rc == 1:
-            print("soldr lint python --check: cache hit (zccache fp unchanged)", flush=True)
-            return 0
-        if fp_rc != 0:
-            zccache = None
-
+def _run_soldr_python_lint() -> int:
     rc = _ensure_venv()
     if rc == 0:
         rc = sh(
@@ -92,8 +112,6 @@ def _run_soldr_python_lint(*, use_cache: bool) -> int:
         )
     if rc == 0:
         rc = gate_types([])
-    if zccache is not None:
-        _fp_mark(zccache, rc == 0)
     return rc
 
 
@@ -177,7 +195,7 @@ def gate_attest(extra: list[str]) -> int:
 
 def gate_all(_: list[str]) -> int:
     failed: list[str] = []
-    if _run_soldr_python_lint(use_cache=True):
+    if _run_soldr_python_lint():
         failed.append("py-static")
     if gate_test([]):
         failed.append("test")
@@ -205,7 +223,7 @@ def main(argv: list[str]) -> int:
         print("\n".join(GATES))
         return 0
     if tuple(argv) == LANES["py-static"]:
-        return _run_soldr_python_lint(use_cache=True)
+        return _run_soldr_python_lint()
     # several plain gates in one call: ./ci.py fmt lint
     if all(a in GATES and a not in ("test", "attest") for a in argv) and len(argv) > 1:
         return max(GATES[a]([]) for a in argv)
