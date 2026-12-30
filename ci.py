@@ -5,6 +5,7 @@
     ./ci.py fmt                 soldr lint python --check (ruff format)
     ./ci.py lint                soldr lint python --check (ruff check)
     ./ci.py types               pyrighter (--baselinemode lock)
+    ./ci.py static              project lint lane, isolated when attesting HEAD
     ./ci.py test [pytest args]  pytest
     ./ci.py fix                 soldr lint python --fix
     ./ci.py precheck            ci-lint precheck at ci.toml's linter pin
@@ -62,10 +63,11 @@ def _ruff_cache() -> Path:
     key = hashlib.sha256(version)
     ignored = {".git", ".venv", ".ci-lint", "__pycache__", ".pytest_cache", ".ruff_cache", ".cache", "dist"}
     for parent, dirs, files in os.walk(ROOT):
-        dirs[:] = sorted(set(dirs) - ignored)
-        # Even empty directories can affect Ruff's first-party import discovery.
+        # Even ignored directories such as dist/ affect import discovery.
+        dirs.sort()
         for directory in dirs:
             key.update(os.fsencode((Path(parent) / directory).relative_to(ROOT)) + b"/\0")
+        dirs[:] = [name for name in dirs if name not in ignored]
         for name in sorted(files):
             path = Path(parent) / name
             if path.is_symlink():
@@ -185,7 +187,22 @@ def gate_precheck(_: list[str]) -> int:
     return subprocess.run(cmd, cwd=ROOT, env=env, timeout=180, check=False).returncode
 
 
-LANES: dict[str, tuple[str, ...]] = {"py-static": ("fmt", "lint", "types"), "tests": ("test",)}
+STATIC_GATES = ("fmt", "lint", "types")
+LANES: dict[str, tuple[str, ...]] = {"py-static": ("static",), "tests": ("test",)}
+
+
+def gate_static(_: list[str]) -> int:
+    """Prove the committed files without local imports, ignored files or empty directories."""
+    status = subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=no"], cwd=ROOT, timeout=30)
+    if status:
+        # The runner checks dirty edits in place and never stamps them.
+        return _run_soldr_python_lint()
+
+    with tempfile.TemporaryDirectory(prefix="prooft-static-") as tmp:
+        checkout = Path(tmp) / "project"
+        if rc := sh(["git", "clone", "--quiet", "--local", str(ROOT), str(checkout)]):
+            return rc
+        return sh([sys.executable, str(checkout / "ci.py"), *STATIC_GATES])
 
 
 def gate_attest(extra: list[str]) -> int:
@@ -215,6 +232,7 @@ GATES: dict[str, Callable[[list[str]], int]] = {
     "fix": gate_fix,
     "precheck": gate_precheck,
     "attest": gate_attest,
+    "static": gate_static,
     "all": gate_all,
 }
 
@@ -226,7 +244,7 @@ def main(argv: list[str]) -> int:
     if argv[0] == "--list":
         print("\n".join(GATES))
         return 0
-    if tuple(argv) == LANES["py-static"]:
+    if tuple(argv) == STATIC_GATES:
         return _run_soldr_python_lint()
     # several plain gates in one call: ./ci.py fmt lint
     if all(a in GATES and a not in ("test", "attest") for a in argv) and len(argv) > 1:

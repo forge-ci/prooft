@@ -330,9 +330,13 @@ def run(repo: Repo, opts: Options, *, out: TextIO | None = None) -> int:
         for step in steps:
             say(f"would run {step.stage}{' ' + step.lane if step.lane else ''}: {shlex.join(step.argv)}")
         return 0
-    if opts.push and not repo.git.is_clean():
+    clean = repo.git.is_clean()
+    if opts.push and not clean:
         raise Refused("working tree is dirty: commit first, prooft attests commits")
     tree = repo.git.worktree_tree()
+    # A clean lane may reuse a commit proof or run in an isolated checkout.
+    # Neither proves untracked files included by worktree_tree().
+    lint_tree = repo.commit().tree if clean else tree
     last_lint = max((i for i, s in enumerate(steps) if s.stage == "lint"), default=-1)
     for i, step in enumerate(steps):
         if step.stage == "push":
@@ -343,7 +347,7 @@ def run(repo: Repo, opts: Options, *, out: TextIO | None = None) -> int:
         else:
             say(_run_lane(repo, policy, step))
         if i == last_lint:
-            record_lint(repo, tree)  # a failing lane raised before this: every lint lane passed
+            record_lint(repo, lint_tree)  # a failing lane raised before this: every lint lane passed
     return 0
 
 

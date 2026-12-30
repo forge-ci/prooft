@@ -179,7 +179,9 @@ def test_python_lint_gates_follow_gate_020() -> None:
     assert sorted(path for path, gate in policy.gates.items() if gate.lane == "py-static") == checks
     assert sorted(policy.jobs["ci.yml:fast"]) == checks
     assert sorted(load("sign_attestations").CHECKS["py-static"]) == checks
-    assert load("../ci").LANES["py-static"] == ("fmt", "lint", "types")
+    runner = load("../ci")
+    assert policy.runs["py-static"] == ("python", "ci.py", *runner.LANES["py-static"])
+    assert runner.STATIC_GATES == ("fmt", "lint", "types")
 
 
 @pytest.mark.parametrize("asset", ["pytest/assets/logo.png", "src/pytest"])
@@ -250,6 +252,22 @@ def test_soldr_lint_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: s
     assert types == [[], []]
 
 
+def test_warm_ruff_sees_dist_creation_and_removal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    runner = load("../ci")
+    root = tmp_path / "project"
+    root.mkdir()
+    shutil.copy(ROOT / "pyproject.toml", root)
+    (root / "probe.py").write_text("import pytest\n\nimport dist\n\nprint(pytest, dist)\n")
+    monkeypatch.setattr(runner, "ROOT", root)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    assert runner.main(["lint"]) != 0
+    (root / "dist").mkdir()
+    assert runner.main(["lint"]) == 0
+    assert runner.main(["lint"]) == 0
+    (root / "dist").rename(tmp_path / "removed")
+    assert runner.main(["lint"]) != 0
+
+
 def test_ruff_cache_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = load("../ci")
     root = tmp_path / "project"
@@ -263,9 +281,10 @@ def test_ruff_cache_identity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
         return version
 
     monkeypatch.setattr(subprocess, "check_output", soldr_version)
-    initial = runner._ruff_cache()
     for name in (".cache", "dist"):
         (root / name).mkdir()
+    initial = runner._ruff_cache()
+    for name in (".cache", "dist"):
         (root / name / "artifact").write_text("generated")
     assert runner._ruff_cache() == initial
     for name in ("pyproject.toml", "uv.lock", ".gitignore", "notes.md", "probe.pyi", "data.ipynb"):
