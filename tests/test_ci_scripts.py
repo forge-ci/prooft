@@ -188,7 +188,7 @@ def test_python_lint_gates_follow_gate_020() -> None:
 def test_ruff_import_discovery(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], asset: str
 ) -> None:
-    """#55: even an empty source directory can turn pytest into a first-party import."""
+    """#55: only a config opting into source discovery should reclassify pytest."""
     runner = load("../ci")
     root = tmp_path / "project"
     (root / "tests").mkdir(parents=True)
@@ -203,6 +203,8 @@ def test_ruff_import_discovery(
         path.write_bytes(b"asset")
     else:
         path.mkdir(parents=True)
+    assert runner.main(["lint"]) == 0
+    (root / "ruff.toml").write_text('extend = "pyproject.toml"\nsrc = [".", "src"]\n')
     assert runner.main(["lint"]) != 0
     out, err = capfd.readouterr()
     assert "I001" in out + err
@@ -262,6 +264,8 @@ def test_warm_ruff_sees_dist_creation_and_removal(tmp_path: Path, monkeypatch: p
     monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
     assert runner.main(["lint"]) != 0
     (root / "dist").mkdir()
+    assert runner.main(["lint"]) != 0
+    (root / "ruff.toml").write_text('extend = "pyproject.toml"\nsrc = [".", "src"]\n')
     assert runner.main(["lint"]) == 0
     assert runner.main(["lint"]) == 0
     (root / "dist").rename(tmp_path / "removed")

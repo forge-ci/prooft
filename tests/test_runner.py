@@ -154,6 +154,8 @@ def test_project_lint_proves_committed_imports(dev: Repo, directory: str, capfd:
         shutil.copy(project / name, dev.root)
     for name in ("src", "ci", "tests", ".pyrighter"):
         shutil.copytree(project / name, dev.root / name, ignore=shutil.ignore_patterns("__pycache__"))
+    # Exercise isolation even if a tracked configuration restores discovery.
+    (dev.root / "ruff.toml").write_text('extend = "pyproject.toml"\nsrc = [".", "src"]\n')
     module = Path(directory).name
     source = f"import pytest\n\nimport {module}\n\nprint(pytest, {module})\n"
     head = commit(dev, "probe.py", source, "imports fail in clean checkout")

@@ -390,12 +390,14 @@ versioned, configuration-specific results under `RUNNER_TEMP` in Actions,
 a private process directory in other CI without that variable, or
 `~/.cache/prooft-ruff` locally. Changing workspace contents or the Soldr
 version selects a different directory even if timestamps were restored.
-Checkout success markers cannot grant a pass. Even an empty directory can
-change Ruff's import ordering, so the cache key includes directory names.
+Checkout success markers cannot grant a pass. Ruff treats `prooft` and
+`tests` as first-party packages and disables automatic discovery. Local
+directories therefore leave import ordering unchanged. The cache key still
+includes directory names for configurations that opt back into discovery.
 
 Both lanes in this repository require the same Git tree and parents to
-reuse an attestation. Ruff can classify an import as first-party because
-of a directory containing only assets. Tests also consume the policy and
+reuse an attestation. Ruff checks files throughout the project.
+Tests also consume the policy and
 environment catalog. Rebases that change the parents rerun the gates.
 
 For a clean tracked tree, the runner, `./push` and `./ci.py attest py-static`
