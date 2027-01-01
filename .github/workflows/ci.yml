@@ -96,11 +96,10 @@ jobs:
         with:
           save-cache: false
 
-      - name: Set up soldr for lint cache regression tests
-        uses: ./.github/actions/soldr
-
+      # The lint cache regression tests call `soldr lint python`, which needs no
+      # Rust toolchain: take the released binary from PyPI instead of setup-soldr.
       - name: pytest
-        run: python3 ci.py test
+        run: uv run --no-project --with soldr==0.9.70 python3 ci.py test
 
   ci-ok: # ci-plan: ci/ci_ok.py::CiOkPlan
     name: CI OK
