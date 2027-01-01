@@ -94,7 +94,7 @@ def plan_from_prooft_report(payload: object) -> VerifyPlan:
     raw_jobs = cast(Mapping[object, object], payload).get("jobs")
     if not isinstance(raw_jobs, list):
         return VerifyPlan.run_all()
-    skip_by_job: dict[str, bool] = {}
+    pr_attested_skip: dict[str, bool] = {}
     for item in cast(list[object], raw_jobs):
         if not isinstance(item, Mapping):
             continue
@@ -102,10 +102,10 @@ def plan_from_prooft_report(payload: object) -> VerifyPlan:
         job_name = item_map.get("job")
         skip_val = item_map.get("skip")
         if isinstance(job_name, str) and isinstance(skip_val, bool):
-            skip_by_job[job_name] = skip_val
+            pr_attested_skip[job_name] = skip_val
     return VerifyPlan(
-        run_fast=not skip_by_job.get(_JOB_FAST, False),
-        run_test_linux_x64=not skip_by_job.get(_JOB_TEST_LINUX_X64, False),
+        run_fast=not pr_attested_skip.get(_JOB_FAST, False),
+        run_test_linux_x64=not pr_attested_skip.get(_JOB_TEST_LINUX_X64, False),
     )
 
 
